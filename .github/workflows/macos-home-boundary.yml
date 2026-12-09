@@ -1,0 +1,26 @@
+name: macOS home boundary probe
+on:
+  push:
+    branches: [probe/macos-home-boundary]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Exercise the installer in a disposable home
+        run: |
+          bash_bin="$(brew --prefix bash)/bin"
+          if [[ ! -x "$bash_bin/bash" ]]; then
+            echo "The probe requires Homebrew Bash on this runner." >&2
+            exit 1
+          fi
+          export PATH="$bash_bin:$PATH"
+          bash --version
+          test/home-boundary.sh

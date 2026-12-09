@@ -2,9 +2,9 @@
 # The work/personal profile in machine.conf is independent of the install role.
 source "$DOTFILES/lib/machine_profile.sh"
 
-is_kali() {
+linux_distribution_is() {
     [[ $OSTYPE == linux* && -r /etc/os-release ]] &&
-        grep -Eq "^ID=(kali|\"kali\"|'kali')$" /etc/os-release
+        grep -Eq "^ID=($1|\"$1\"|'$1')$" /etc/os-release
 }
 
 has_hyprland() {
@@ -39,7 +39,7 @@ load_machine_role() {
             if has_hyprland; then role_recipes+=(pipewire satty session_management wayle); fi
             ;;
         kali-study)
-            is_kali || { echo 'The kali-study role requires Kali Linux.' >&2; return 1; }
+            linux_distribution_is kali || { echo 'The kali-study role requires Kali Linux.' >&2; return 1; }
             role_shell=zsh/profiles/kali-study.zsh
             role_tmux=manual
             role_packages=(zsh starship)

@@ -123,6 +123,15 @@ refresh symlinks:
 bash ~/.dotfiles/update
 ```
 
+### Arch system upgrades
+
+Run `./setup-system update --preview` to see the scope. On Arch, choosing Update
+and selecting a package such as Zsh offers `sudo pacman -Syu`. This upgrades
+installed packages from the configured pacman repositories, including the kernel
+when an update is available. Press Enter to decline. Starting the upgrade
+requires separate confirmation, and pacman shows the transaction before
+installation.
+
 ## Testing
 
 CI (`.github/workflows/ci.yml`) runs these checks on each push and pull request:

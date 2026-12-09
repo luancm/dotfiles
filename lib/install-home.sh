@@ -51,7 +51,7 @@ fi
 if ! dotfiles_noninteractive; then
     saved_role=$role
     saved_identity=$identity
-    if is_kali; then
+    if linux_distribution_is kali; then
         if [[ $role == kali-study ]]; then
             role=$(prompt_choice 'Machine role' kali-study default)
         else

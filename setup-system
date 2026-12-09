@@ -20,7 +20,20 @@ while (( $# )); do
     esac
     shift
 done
-if (( preview )); then preview_machine_role "$role" "$identity"; exit; fi
+source "$DOTFILES/lib/package_installer.sh"
+arch_packages=false
+if [[ $PKG_MANAGER == pacman || $PKG_MANAGER == yay ]] && linux_distribution_is arch; then
+    arch_packages=true
+fi
+describe_arch_upgrade() {
+    echo 'sudo pacman -Syu upgrades all installed repository packages, including an unselected kernel if one is due.'
+}
+
+if (( preview )); then
+    preview_machine_role "$role" "$identity"
+    if $arch_packages && [[ $mode != install ]]; then describe_arch_upgrade; fi
+    exit 0
+fi
 load_machine_role "$role" "$identity"
 if dotfiles_noninteractive; then
     echo 'Use --preview in unattended runs. System changes need an interactive selection.' >&2
@@ -28,12 +41,7 @@ if dotfiles_noninteractive; then
 fi
 if [[ -z $mode ]]; then mode=$(prompt_choice 'System setup' Install Update Cancel); fi
 [[ $mode != cancel ]] || exit 0
-source "$DOTFILES/lib/package_installer.sh"
 source "$DOTFILES/lib/download.sh"
-if [[ $mode == update && ( $PKG_MANAGER == pacman || $PKG_MANAGER == yay ) ]]; then
-    echo 'Arch supports full system upgrades. Profile-only package upgrades are unavailable.' >&2
-    exit 1
-fi
 if [[ $mode == update ]]; then
     role_recipes=()
     if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile); fi
@@ -54,6 +62,12 @@ if [[ $selection != all ]]; then
     actions=("${requested[@]}")
 fi
 printf 'Selected for %s: %s\n' "$mode" "${actions[*]}"
+if $arch_packages && [[ $mode == update ]]; then
+    describe_arch_upgrade
+    prompt_confirmation 'Continue to full system upgrade confirmation?' n || exit 0
+    prompt_confirmation 'Run sudo pacman -Syu for the entire Arch system?' n || exit 0
+    exec sudo pacman -Syu
+fi
 prompt_confirmation 'Apply these system actions?' n || exit 0
 
 # Homebrew normally checks and upgrades installed dependents and periodically

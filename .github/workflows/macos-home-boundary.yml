@@ -18,8 +18,7 @@ jobs:
         run: |
           bash_bin="$(brew --prefix bash)/bin"
           if [[ ! -x "$bash_bin/bash" ]]; then
-            echo "The probe requires Homebrew Bash on this runner." >&2
-            exit 1
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash
           fi
           export PATH="$bash_bin:$PATH"
           bash --version

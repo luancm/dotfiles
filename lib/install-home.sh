@@ -16,30 +16,64 @@ DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.."; pwd -P)"
 export DOTFILES
 source "$DOTFILES/lib/io_handlers.sh"
 
+source "$DOTFILES/lib/machine_role.sh"
 FORGET_ANSWERS=0
-for arg in "$@"; do
-	case "$arg" in
-		--forget-answers) FORGET_ANSWERS=1 ;;
-		--yes|-y)
-			export DOTFILES_YES=1
-			export DOTFILES_NONINTERACTIVE=1
-			;;
-		-h|--help)
-			cat <<'EOF'
-Usage: ./install [--forget-answers] [--yes]
-
-  --forget-answers  Clear cached answers under cache/install-answers and
-                    re-prompt for optional dependency bundles on this run.
-  --yes, -y         Non-interactive: accept each prompt's default answer.
-EOF
-			exit 0
-			;;
-		*)
-			log_error "Unknown argument: $arg"
-			exit 1
-			;;
-	esac
+preview=0
+override=0
+role=$(machine_fact role) || role=default
+identity=$(machine_profile) || identity=unknown
+while (( $# )); do
+    case "$1" in
+        --preview) preview=1 ;;
+        --role)
+            (( $# >= 2 )) || { echo '--role requires a value' >&2; exit 1; }
+            override=1
+            role=$2
+            shift ;;
+        --identity)
+            (( $# >= 2 )) || { echo '--identity requires work or personal' >&2; exit 1; }
+            override=1
+            case $2 in work|personal) identity=$2 ;; *) exit 1 ;; esac
+            shift ;;
+        --forget-answers) FORGET_ANSWERS=1 ;;
+        --yes|-y) export DOTFILES_YES=1 DOTFILES_NONINTERACTIVE=1 ;;
+        -h|--help)
+            echo 'Usage: ./install [--preview] [--role ROLE] [--identity work|personal] [--forget-answers] [--yes]'
+            exit 0 ;;
+        *) printf 'Unknown argument: %s\n' "$1" >&2; exit 1 ;;
+    esac
+    shift
 done
+if (( preview )); then
+    preview_machine_role "$role" "$identity"
+    exit
+fi
+if ! dotfiles_noninteractive; then
+    saved_role=$role
+    saved_identity=$identity
+    if is_kali; then
+        if [[ $role == kali-study ]]; then
+            role=$(prompt_choice 'Machine role' kali-study default)
+        else
+            role=$(prompt_choice 'Machine role' default kali-study)
+        fi
+    fi
+    case $identity in
+        work) identity=$(prompt_choice 'Integration identity' Work Personal) ;;
+        personal) identity=$(prompt_choice 'Integration identity' Personal Work) ;;
+        *) identity=$(prompt_choice 'Integration identity' Unknown Work Personal) ;;
+    esac
+    preview_machine_role "$role" "$identity"
+    if (( FORGET_ANSWERS )); then printf 'Reset on apply: %s\n' "$(install_answers_path)"; fi
+    prompt_confirmation 'Apply this home setup?' n || exit 0
+    [[ $role == "$saved_role" && $identity == "$saved_identity" ]] || override=1
+fi
+# Until the staged publisher supports a role's complete home file set, never
+# let a role selection fall through to the legacy workstation installer.
+if (( override )) || [[ $role != default ]]; then
+    echo 'Profile application requires staged home setup. Use --preview to inspect the selection.' >&2
+    exit 1
+fi
 
 if [[ "$FORGET_ANSWERS" -eq 1 ]]; then
 	clear_install_answers

@@ -8,12 +8,18 @@ import subprocess
 from pathlib import Path
 
 
+NEW_DIRECTORY = ('dir', 0o700, None)
+
+
+def directory_state(info):
+    return ('dir', stat.S_IMODE(info.st_mode), info.st_ino)
+
+
 class HomeFiles:
     def __init__(self, home):
         self.home = home
         self.fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.device = os.fstat(self.fd).st_dev
-        self.created = []
         self.mount = self.mount_id(self.fd)
         self.submounts = []
         if os.uname().sysname == 'Darwin':
@@ -74,7 +80,7 @@ class HomeFiles:
             raise ValueError('Refusing to cross a mount inside the home')
 
     @contextlib.contextmanager
-    def parent(self, path, create=False):
+    def parent(self, path):
         if any(path.is_relative_to(point) for point in self.submounts):
             raise ValueError(f'Refusing mounted storage at {path}')
         relative = path.relative_to(self.home)
@@ -83,12 +89,6 @@ class HomeFiles:
         fd = os.dup(self.fd)
         try:
             for part in relative.parts[:-1]:
-                if create:
-                    try:
-                        os.mkdir(part, 0o700, dir_fd=fd)
-                        self.created.append((os.dup(fd), part, os.stat(part, dir_fd=fd, follow_symlinks=False)))
-                    except FileExistsError:
-                        pass
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 os.close(fd)
                 fd = child
@@ -97,11 +97,21 @@ class HomeFiles:
         finally:
             os.close(fd)
 
-    def state(self, path):
+    def state(self, path, directories=False):
         """Return a file's type, mode and contents, without following a target link."""
         try:
             with self.parent(path) as (fd, name):
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if directories and stat.S_ISDIR(info.st_mode):
+                    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    try:
+                        self.check_fd(child)
+                        live = os.fstat(child)
+                        if not os.path.samestat(info, live):
+                            raise ValueError(f'Directory changed during inspection: {path}')
+                        return directory_state(live)
+                    finally:
+                        os.close(child)
                 if info.st_nlink != 1 or info.st_uid != os.getuid():
                     raise ValueError(f'Refusing shared or unowned file {path}')
                 if stat.S_ISLNK(info.st_mode):
@@ -118,25 +128,28 @@ class HomeFiles:
         except FileNotFoundError:
             return None
 
-    def finish(self, rollback):
-        for fd, name, original in reversed(self.created):
-            try:
-                if rollback and os.path.samestat(original, os.stat(name, dir_fd=fd, follow_symlinks=False)):
-                    os.rmdir(name, dir_fd=fd)
-            except OSError:
-                pass  # An independently changed directory belongs to its creator.
-            finally:
-                os.close(fd)
-        self.created.clear()
-
     def put(self, path, old, new):
-        if self.state(path) != old:
+        if self.state(path, directories=True) != old:
             raise ValueError(f'Concurrent modification of {path}; retry setup')
-        with self.parent(path, create=new is not None) as (fd, name):
+        with self.parent(path) as (fd, name):
             if new is None:
-                os.unlink(name, dir_fd=fd)
+                if old[0] == 'dir':
+                    if os.stat(name, dir_fd=fd, follow_symlinks=False).st_uid != os.getuid():
+                        raise ValueError(f'Refusing to remove unowned directory {path}')
+                    os.rmdir(name, dir_fd=fd)
+                else:
+                    os.unlink(name, dir_fd=fd)
                 return
             kind, mode, value = new
+            if kind == 'dir':
+                # The single-threaded publisher also uses this path to restore
+                # the original directory mode during rollback.
+                mask = os.umask(0)
+                try:
+                    os.mkdir(name, mode, dir_fd=fd)
+                finally:
+                    os.umask(mask)
+                return directory_state(os.stat(name, dir_fd=fd, follow_symlinks=False))
             temp = '.dotfiles-' + secrets.token_hex(16)
             if kind == 'link':
                 os.symlink(value, temp, dir_fd=fd)
@@ -155,6 +168,7 @@ class HomeFiles:
                     os.unlink(temp, dir_fd=fd)
                 except FileNotFoundError:
                     pass
+        return new
 
 
 class Changes:
@@ -162,8 +176,17 @@ class Changes:
         self.files = files
         self.entries = {}
 
-    def add(self, path, value):
-        old = self.files.state(path)
+    def before(self, path, directories=False):
+        # A child behind a file or symlink scheduled to become a directory
+        # does not exist in the original tree. Never traverse the old leaf.
+        for parent in path.parents:
+            change = self.entries.get(parent)
+            if change and change[0] and change[0][0] != 'dir' and change[1] == NEW_DIRECTORY:
+                return None
+        return self.files.state(path, directories=directories)
+
+    def add(self, path, value, directories=False):
+        old = self.before(path, directories=directories)
         if old != value:
             self.entries[path] = (old, value)
         else:
@@ -182,18 +205,38 @@ class Changes:
         self.add(backup, old)
 
     def apply(self):
-        applied = []
-        for path, (old, _) in self.entries.items():
-            if self.files.state(path) != old:
+        # Make implicit parents explicit so the same journal can undo mkdir,
+        # rmdir and file changes in reverse dependency order.
+        home = self.files.home
+        parents = {p for path, (_, new) in self.entries.items() if new for p in path.parents
+                   if p != home and p.is_relative_to(home)}
+        for path in sorted(parents, key=lambda p: len(p.parts)):
+            if path not in self.entries and self.before(path, directories=True) is None:
+                self.entries[path] = None, NEW_DIRECTORY
+
+        removals, directories, writes = [], [], []
+        for path, (old, new) in self.entries.items():
+            if self.before(path, directories=True) != old:
                 raise ValueError(f'Concurrent modification of {path}; retry setup')
+            if old and (new is None or 'dir' in (old[0], new[0])):
+                if old[0] == 'dir':
+                    with self.files.parent(path / 'entry') as (fd, _):
+                        for name in os.listdir(fd):
+                            if path / name not in self.entries:
+                                raise ValueError(f'Directory contains a local entry: {path / name}')
+                removals.append((path, old, None))
+                old = None
+            if new:
+                target = directories if new[0] == 'dir' else writes
+                target.append((path, old, new))
+        removals.sort(key=lambda op: len(op[0].parts), reverse=True)
+        directories.sort(key=lambda op: len(op[0].parts))
+        applied = []
         try:
-            for path, (old, new) in self.entries.items():
-                self.files.put(path, old, new)
-                applied.append(path)
+            for path, old, new in removals + directories + writes:
+                installed = self.files.put(path, old, new)
+                applied.append((path, old, installed))
         except BaseException:
-            for path in reversed(applied):
-                old, new = self.entries[path]
+            for path, old, new in reversed(applied):
                 self.files.put(path, new, old)
-            self.files.finish(True)
             raise
-        self.files.finish(False)

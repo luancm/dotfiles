@@ -13,6 +13,11 @@ git -C "$fixture/remote" add --pathspec-from-file="$fixture/paths" --pathspec-fi
 git_fixture() {
   git -C "$fixture/remote" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "$1"
 }
+settings=.config/nvim
+mkdir -p "$fixture/remote/$settings/compact/sub"
+echo old > "$fixture/remote/$settings/compact/sub/value"
+echo old > "$fixture/remote/$settings/expand"
+git -C "$fixture/remote" add -- "$settings/compact/sub/value" "$settings/expand"
 git_fixture baseline
 printf 'dev:x:%s:%s:Fixture:/home/dev:/bin/bash\n' "$(id -u)" "$(id -g)" > "$fixture/passwd"
 extra_mounts=()
@@ -117,13 +122,48 @@ for distro in kali arch; do
   fi
 done
 printf "\nbindkey '^Xq' backward-word\n" >> "$fixture/remote/zsh/base_keybinds.zsh"
-git -C "$fixture/remote" add -- zsh/base_keybinds.zsh
+git -C "$fixture/remote" rm -q -- "$settings/expand" "$settings/compact/sub/value"
+mkdir -p "$fixture/remote/$settings/expand/sub"
+echo expanded > "$fixture/remote/$settings/expand/sub/value"
+echo compacted > "$fixture/remote/$settings/compact"
+git -C "$fixture/remote" add -- zsh/base_keybinds.zsh "$settings/expand/sub/value" "$settings/compact"
 git_fixture binding
 for distro in kali arch; do
   printf 'ID=%s\n' "$distro" > "$fixture/os-release"
+  before=$(run git -C .dotfiles rev-parse HEAD)
+  if [[ $distro == arch ]]; then
+    run bash -c 'echo mine > .config/nvim/compact/local'
+    if run .dotfiles/update --yes; then echo 'FAIL: replaced a config directory containing a user file'; exit 1; fi
+    run grep -Fxq mine .config/nvim/compact/local
+    run grep -Fxq old .config/nvim/compact/sub/value
+    [[ $(run git -C .dotfiles rev-parse HEAD) == "$before" ]]
+    run mv .config/nvim/compact/local saved-local
+  else
+    run bash -c 'echo mine > .dotfiles/.config/nvim/compact/local; echo /.config/nvim/compact/local >> .dotfiles/.git/info/exclude'
+    if run .dotfiles/update --yes; then echo 'FAIL: discarded an ignored checkout file'; exit 1; fi
+    run grep -Fxq mine .dotfiles/.config/nvim/compact/local
+    run mv .dotfiles/.config/nvim/compact/local saved-local
+    # Fail a tracked file replacement after the old directories have been
+    # removed. A retry must see the original tree and fast-forward cleanly.
+    run chmod u-w .dotfiles/zsh
+    if run .dotfiles/update --yes; then echo 'FAIL: update succeeded in a read-only directory'; exit 1; fi
+    run chmod u+w .dotfiles/zsh
+    [[ $(run git -C .dotfiles rev-parse HEAD) == "$before" ]]
+    run grep -Fxq old ".dotfiles/$settings/expand"
+    run grep -Fxq old ".dotfiles/$settings/compact/sub/value"
+    run git -C .dotfiles diff --quiet "$before"
+  fi
   audit_home .dotfiles/update --yes
   run .dotfiles/update --yes
   run bash -c '[[ $(git -C ~/.dotfiles rev-parse HEAD) == $(git -C /remote rev-parse HEAD) ]]'
+  run grep -Fxq expanded ".dotfiles/$settings/expand/sub/value"
+  run grep -Fxq compacted ".dotfiles/$settings/compact"
+  if [[ $distro == arch ]]; then
+    run test -L "$settings/expand/sub/value"
+    run grep -Fxq expanded "$settings/expand/sub/value"
+    run test -L "$settings/compact"
+    run grep -Fxq compacted "$settings/compact"
+  fi
   # On Arch the first pane of the real tmux session runs the checks. On Kali
   # type the same command directly at the SSH-style login shell's prompt.
   run bash -c 'cat > "$HOME/check-shell.zsh"' <<'ZSH'

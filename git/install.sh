@@ -16,13 +16,13 @@ setup_git() {
 		local backup
 		backup="$HOME/.gitconfig.backup.$(date +%Y%m%d%H%M%S)"
 		log_info 'Git: You already have a .gitconfig. Making a backup...'
-		mv ~/.gitconfig "$backup"
-		log_success "Git: Moved ~/.gitconfig to $backup"
+		cp -p ~/.gitconfig "$backup"
+		log_success "Git: Backed up ~/.gitconfig to $backup"
 	fi
 
 	local name email
-	name="$(get_input 'Git: What is your author name?')"
-	email="$(get_input 'Git: What is your author email?')"
+	name=$(git config --global --get user.name) || name="$(get_input 'Git: What is your author name?')"
+	email=$(git config --global --get user.email) || email="$(get_input 'Git: What is your author email?')"
 	if [[ -n "$name" ]]; then
 		git config --global user.name "$name"
 	else
@@ -33,7 +33,11 @@ setup_git() {
 	else
 		log_warn 'Git: user.email not set. Run: git config --global user.email "you@example.com"'
 	fi
-	git config --global include.path ~/.gitconfig.local
+	# Git expands this tilde when it reads the file in the user's final home.
+	# shellcheck disable=SC2088
+	if ! git config --global --get-all include.path | grep -Fxq '~/.gitconfig.local'; then
+		git config --global --add include.path '~/.gitconfig.local'
+	fi
 	git config --global dotfiles.managed true
 }
 

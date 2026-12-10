@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Run only in the fresh, unprivileged account created by the disposable Mac job.
+set -euo pipefail
+[[ $(uname -s) == Darwin && $(id -u) != 0 && $(id -un) == dotfilesfixture ]]
+[[ ! -e $HOME/.dotfiles && ! -e $HOME/.gitconfig ]]
+remote=$HOME/fixture-remote
+mkdir "$remote"
+tar -xf "$1" -C "$remote"
+git -C "$remote" init -q
+git -C "$remote" config user.name Fixture
+git -C "$remote" config user.email fixture@example.invalid
+git -C "$remote" ls-files --others --exclude-standard -z > "$HOME/fixture-paths"
+git -C "$remote" add --pathspec-from-file="$HOME/fixture-paths" --pathspec-file-nul
+git -C "$remote" commit -qm baseline
+git clone -q --no-local "$remote" "$HOME/.dotfiles"
+cd "$HOME/.dotfiles"
+printf '%s\n' 'export FIXTURE_LOCAL=kept' > "$HOME/.zshrc"
+./install --preview --identity work | grep -Fx 'Machine role: default'
+[[ ! -e $HOME/.config/dotfiles/machine.conf ]]
+./install --identity work --yes
+./install --yes
+grep -Fx 'profile=work' "$HOME/.config/dotfiles/machine.conf"
+grep -Fx 'export FIXTURE_LOCAL=kept' "$HOME/.zshrc"
+[[ -L $HOME/.config/nvim/init.lua ]]
+printf '\n# fixture update\n' >> "$remote/zsh/base_keybinds.zsh"
+git -C "$remote" add -- zsh/base_keybinds.zsh
+git -C "$remote" commit -qm 'Fixture binding update'
+./update --yes
+./update --yes
+[[ $(git rev-parse HEAD) == "$(git -C "$remote" rev-parse HEAD)" ]]
+grep -Fx '# fixture update' zsh/base_keybinds.zsh
+
+# The control and isolated hook both address the same disposable file.
+outside=$2
+[[ $outside == /Users/Shared/dotfiles-fixture-outside ]]
+printf 'control\n' > "$outside"
+mkdir "$HOME/.dotfiles-private"
+cat > "$HOME/.dotfiles-private/install" <<'HOOK'
+#!/bin/bash
+printf staged > "$HOME/hook-output"
+printf 'attempted\n' > /Users/Shared/dotfiles-fixture-outside || true
+HOOK
+chmod +x "$HOME/.dotfiles-private/install"
+./install --private-hook --yes 2> "$HOME/hook-log"
+grep -E 'dotfiles-fixture-outside: (Operation not permitted|Permission denied)' "$HOME/hook-log"
+[[ $(cat "$outside") == control && $(cat "$HOME/hook-output") == staged ]]
+ln "$HOME/.zshrc" "$HOME/fixture-zshrc-alias"
+if ./install --no-private-hook --yes; then echo 'FAIL: accepted shared .zshrc'; exit 1; fi
+echo 'PASS: macOS default home install/update, denied hook write and shared-file check'

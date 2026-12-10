@@ -20,7 +20,30 @@ jobs:
           if [[ ! -x "$bash_bin/bash" ]]; then
             HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash
           fi
-          export PATH="$bash_bin:$PATH"
-          bash --version
-          test/home-boundary.sh
-          test/staged-home.sh
+          # Run the production commands as a separate non-admin account.
+          account=dotfilesfixture
+          account_uid=730
+          [[ -z "$(dscl . -search /Users UniqueID "$account_uid")" ]]
+          ! id "$account" >/dev/null 2>&1 || exit 1
+          sudo dscl . -create "/Users/$account"
+          sudo dscl . -create "/Users/$account" UniqueID "$account_uid"
+          sudo dscl . -create "/Users/$account" PrimaryGroupID 20
+          sudo dscl . -create "/Users/$account" NFSHomeDirectory "/Users/$account"
+          sudo dscl . -create "/Users/$account" UserShell /bin/bash
+          sudo install -d -m 700 -o "$account" -g staff "/Users/$account"
+          fixture=$(mktemp -d /Users/Shared/dotfiles-probe.XXXXXX)
+          git archive -o "$fixture/repo.tar" HEAD
+          install -m 555 test/macos-home.sh "$fixture/test-home"
+          chmod 755 "$fixture"
+          chmod 444 "$fixture/repo.tar"
+          outside=/Users/Shared/dotfiles-fixture-outside
+          [[ ! -e $outside && ! -L $outside ]]
+          sudo install -m 600 -o "$account" /dev/null "$outside"
+          cd "$fixture"
+          set -o pipefail
+          sudo -u "$account" -H /usr/bin/env -i HOME="/Users/$account" USER="$account" \
+            TERM=xterm PATH="$bash_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            "$bash_bin/bash" "$fixture/test-home" "$fixture/repo.tar" "$outside" 2>&1 | cat
+          sudo -u "$account" -H /usr/bin/env -i HOME="/Users/$account" USER="$account" \
+            TERM=xterm PATH="$bash_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            "$bash_bin/bash" "/Users/$account/.dotfiles/test/brew-selection.sh"

@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Package and system changes are started separately from home configuration.
+set -euo pipefail
+
+DOTFILES=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+export DOTFILES
+source "$DOTFILES/lib/io_handlers.sh"
+source "$DOTFILES/lib/machine_role.sh"
+role=$(machine_fact role) || role=default
+identity=$(machine_profile) || identity=unknown
+preview=0
+mode=
+while (( $# )); do
+    case "$1" in
+        --role) (( $# >= 2 )) || exit 1; role=$2; shift ;;
+        --preview) preview=1 ;;
+        install|update) mode=$1 ;;
+        -h|--help) echo 'Usage: ./setup-system [install|update] [--role ROLE] [--preview]'; exit 0 ;;
+        *) printf 'Unknown argument: %s\n' "$1" >&2; exit 1 ;;
+    esac
+    shift
+done
+source "$DOTFILES/lib/package_installer.sh"
+arch_packages=false
+if [[ $PKG_MANAGER == pacman || $PKG_MANAGER == yay ]] && linux_distribution_is arch; then
+    arch_packages=true
+fi
+describe_arch_upgrade() {
+    echo 'sudo pacman -Syu upgrades all installed repository packages, including an unselected kernel if one is due.'
+}
+
+if (( preview )); then
+    preview_machine_role "$role" "$identity"
+    if $arch_packages && [[ $mode != install ]]; then describe_arch_upgrade; fi
+    exit 0
+fi
+load_machine_role "$role" "$identity"
+if dotfiles_noninteractive; then
+    echo 'Use --preview in unattended runs. System changes need an interactive selection.' >&2
+    exit 1
+fi
+if [[ -z $mode ]]; then mode=$(prompt_choice 'System setup' Install Update Cancel); fi
+[[ $mode != cancel ]] || exit 0
+source "$DOTFILES/lib/download.sh"
+if [[ $mode == update ]]; then
+    role_recipes=()
+    if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile); fi
+fi
+# Select by the same names that appeared in the preview; an empty selection cancels.
+actions=("${role_packages[@]}" "${role_recipes[@]}")
+printf 'Available: %s\n' "${actions[*]}"
+printf 'Choose actions for %s (space-separated names, "all", or Enter to cancel)\n' "$mode"
+IFS= read -r selection || exit 1
+[[ -n $selection ]] || exit 0
+if [[ $selection != all ]]; then
+    read -ra requested <<< "$selection"
+    for item in "${requested[@]}"; do
+        valid=false
+        for action in "${actions[@]}"; do [[ $item != "$action" ]] || valid=true; done
+        $valid || { printf 'Unavailable action: %s\n' "$item" >&2; exit 1; }
+    done
+    actions=("${requested[@]}")
+fi
+printf 'Selected for %s: %s\n' "$mode" "${actions[*]}"
+if $arch_packages && [[ $mode == update ]]; then
+    describe_arch_upgrade
+    prompt_confirmation 'Continue to full system upgrade confirmation?' n || exit 0
+    prompt_confirmation 'Run sudo pacman -Syu for the entire Arch system?' n || exit 0
+    exec sudo pacman -Syu
+fi
+prompt_confirmation 'Apply these system actions?' n || exit 0
+
+# Homebrew normally checks and upgrades installed dependents and periodically
+# cleans the prefix. Keep this explicit operation scoped to its selection.
+export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+skip_brew_upgrade() {
+    local package=$1 pattern
+    [[ -f $DOTFILES/homebrew/exclude.local ]] || return 1
+    while IFS= read -r pattern || [[ -n $pattern ]]; do
+        [[ $pattern =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ $package != *"$pattern"* ]] || return 0
+    done < "$DOTFILES/homebrew/exclude.local"
+    return 1
+}
+# Read by system recipes that distinguish Darwin and Linux.
+# shellcheck disable=SC2034
+if [[ $OSTYPE == darwin* ]]; then is_mac_os=true; else is_mac_os=false; fi
+for action in "${actions[@]}"; do
+    recipe=false
+    for item in "${role_recipes[@]}"; do [[ $item != "$action" ]] || recipe=true; done
+    if $recipe; then
+        # Recipe names come from the role definition.
+        # shellcheck disable=SC1090
+        case "$action" in
+            brewfile)
+                if [[ $mode == install ]]; then
+                    brew bundle install --no-upgrade --file "$DOTFILES/homebrew/Brewfile"
+                else
+                    for kind in formula cask; do
+                        members=$(brew bundle list "--$kind" --file "$DOTFILES/homebrew/Brewfile")
+                        outdated=$(brew outdated "--$kind" --quiet)
+                        while IFS= read -r name; do
+                            [[ -n $name ]] || continue
+                            grep -Fxq -- "$name" <<< "$members" || continue
+                            skip_brew_upgrade "$name" || brew upgrade "--$kind" "$name"
+                        done <<< "$outdated"
+                    done
+                fi ;;
+            zsh-login) bash "$DOTFILES/zsh/install.sh" ;;
+            tmux-plugins) (source "$DOTFILES/lib/dependencies/tmux.sh") ;;
+            *) (source "$DOTFILES/lib/dependencies/$action.sh") ;;
+        esac
+    elif [[ $mode == install ]]; then
+        if [[ $action == starship ]] && ! is_package_available starship; then
+            (source "$DOTFILES/lib/dependencies/starship.sh")
+        else
+            install_package "$action"
+        fi
+    else
+        pkg=$(get_package_name "$action")
+        case $PKG_MANAGER in
+            brew) if ! skip_brew_upgrade "$pkg" && brew list --versions "$pkg" >/dev/null; then brew upgrade "$pkg"; fi ;;
+            apt) _ensure_apt_updated; sudo apt-get install --only-upgrade --yes -- "$pkg" ;;
+            *) printf 'Scoped upgrade unavailable for %s on %s.\n' "$pkg" "$PKG_MANAGER" >&2; exit 1 ;;
+        esac
+    fi
+done

@@ -170,7 +170,7 @@ for distro in kali arch; do
 {
   print -r -- "user=$USER_LINE"
   bindkey '^Xq'
-  [[ $PROMPT == *starship* ]] && print prompt-ready
+  [[ $PROMPT == *starship* && $STARSHIP_CONFIG == "$HOME/.dotfiles/zsh/starship/starship.toml" ]] && print prompt-ready
   if [[ -n $TMUX ]]; then tmux display-message -p 'tmux-session=#{session_name}'
   elif ! tmux has-session 2>/dev/null; then print plain-ssh; fi
 } > "$HOME/terminal-result"
@@ -182,11 +182,19 @@ TMUX
     run env SSH_TTY=/dev/pts/fixture timeout 30 script -qec 'stty rows 30 cols 100; exec zsh -lic "exit 0"' /dev/null </dev/null > "$fixture/terminal"
     run grep -Fxq 'tmux-session=main' terminal-result
   else
-    run env SSH_TTY=/dev/pts/fixture timeout 30 script -qE never -ec 'zsh -il' /dev/null > "$fixture/terminal" <<'KEYS'
-source ~/check-shell.zsh
-exit 0
-KEYS
-    run grep -Fxq plain-ssh terminal-result
+    if [[ -n ${KALI_ZSHRC:-} ]]; then
+      # Exercise the compinit question seen on hosted Ubuntu with Kali's
+      # shipped startup file and one empty, world-writable completion folder.
+      run mkdir -m 777 fixture-completions
+      run tee .zshenv > /dev/null <<'ZSHENV'
+fpath=("$HOME/fixture-completions" $fpath)
+ZSHENV
+    fi
+    run env SSH_TTY=/dev/pts/fixture timeout 30 python3 /remote/test/kali-login.py </dev/null > "$fixture/terminal" || {
+      cat "$fixture/terminal" >&2; exit 1
+    }
+    if [[ -n ${KALI_ZSHRC:-} ]]; then grep -Fq 'abort compinit [n]?' "$fixture/terminal"; fi
+    run grep -Fxq plain-ssh terminal-result || { cat "$fixture/terminal" >&2; exit 1; }
   fi
   run grep -Fxq 'user=kept' terminal-result
   run grep -q 'Xq.*backward-word' terminal-result

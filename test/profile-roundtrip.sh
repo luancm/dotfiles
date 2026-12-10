@@ -44,10 +44,16 @@ for distro in kali arch; do
   printf 'ID=%s\n' "$distro" > "$fixture/os-release"
   mkdir -p "$fixture/home/$distro"
   run git clone -q --no-local /remote /home/dev/.dotfiles
-  run bash -c 'mkdir -p ~/bin; printf "#!/bin/sh\necho fixture-tmux\n" > ~/bin/tmux; chmod +x ~/bin/tmux; echo "export USER_LINE=kept" > ~/.zshrc'
+  if [[ $distro == kali && -n ${KALI_ZSHRC:-} ]]; then
+    cp -- "$KALI_ZSHRC" "$fixture/home/kali/.zshrc"
+  fi
+  run bash -c 'mkdir -p ~/.cache; echo "export USER_LINE=kept" >> ~/.zshrc'
   if [[ $distro == arch ]]; then
-    run git config --global user.name Fixture
-    run git config --global user.email fixture@example.invalid
+    run git config --global include.path author.inc
+    run git config --file author.inc user.name Fixture
+    run git config --file author.inc user.signingkey /home/dev/.ssh/fixture.pub
+    run bash -c 'mkdir -p ~/.config/git; touch ~/.config/git/allowed_signers'
+    run bash -c 'echo local-setting > settings; ln -s settings .localrc; cp settings .localrc.backup; chmod 644 settings .localrc.backup'
   fi
   role=default; [[ $distro != kali ]] || role=kali-study
   if [[ $distro == arch ]]; then run bash /remote/test/arch-system-update.sh; fi
@@ -62,7 +68,7 @@ for distro in kali arch; do
     extra_mounts=(--ro-bind "$fixture/disabled" "$(command -v starship)")
     audit_home .dotfiles/install --role kali-study --yes
     run grep -qx 'export USER_LINE=kept' .zshrc
-    if run grep -q 'source ' .zshrc; then echo 'FAIL: shell enabled with missing starship'; exit 1; fi
+    if run grep -Fq '# Managed by dotfiles: shell startup' .zshrc; then echo 'FAIL: shell enabled with missing starship'; exit 1; fi
     extra_mounts=()
     run bash -c 'printf "profile=work\nai_backend=none\n" > ~/.config/dotfiles/machine.conf'
     if run bash -c '.dotfiles/install --preview >/tmp/redirected'; then
@@ -77,7 +83,8 @@ for distro in kali arch; do
     identity=work
   else
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=personal\n" > ~/.config/dotfiles/machine.conf'
-    audit_home .dotfiles/install --yes
+    run bash -c 'printf "\n\ny\nfixture@example.invalid\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/arch-install"
+    run bash -c '[[ $(git config --global --get user.email) == fixture@example.invalid ]]'
     identity=personal
     run bash -c '[[ -n $(find ~/.config/opencode -type l -print -quit) ]]'
   fi
@@ -87,7 +94,10 @@ for distro in kali arch; do
   run grep -qx "role=$role" .config/dotfiles/machine.conf
   run grep -qx "profile=$identity" .config/dotfiles/machine.conf
   if [[ $distro == arch ]]; then
-    run bash -c '[[ $(git config --global user.name) == Fixture ]]' || { echo 'FAIL: existing Git identity was lost'; exit 1; }
+    run bash -c '[[ $(git config --global --includes user.name) == Fixture ]] && ! git config --global --no-includes --get user.name'
+    run bash -c '[[ $(git config --global commit.gpgsign) == true && $(git config --global tag.gpgsign) == true ]]'
+    run bash -c '[[ $(git config --global gpg.ssh.allowedSignersFile) == "~/.config/git/allowed_signers" ]]'
+    run bash -c '[[ -L .localrc && $(cat .localrc) == local-setting && $(stat -c %a settings) == 600 && $(stat -c %a .localrc.backup) == 600 ]]'
   fi
 done
 printf "\nbindkey '^Xq' backward-word\n" >> "$fixture/remote/zsh/base_keybinds.zsh"
@@ -98,18 +108,33 @@ for distro in kali arch; do
   audit_home .dotfiles/update --yes
   run .dotfiles/update --yes
   run bash -c '[[ $(git -C ~/.dotfiles rev-parse HEAD) == $(git -C /remote rev-parse HEAD) ]]'
-  # Feed keystrokes to a fresh interactive shell. Suppress input echo so the
-  # markers can only come from the shell evaluating the commands at its prompt.
-  run env SSH_TTY=/dev/pts/fixture script -qE never -ec 'zsh -i' /dev/null > "$fixture/terminal" <<'KEYS'
-print -r -- "user=$USER_LINE"
-bindkey '^Xq'
-[[ $PROMPT == *starship* ]] && print -r -- "prompt-$(print ready)"
+  # On Arch the first pane of the real tmux session runs the checks. On Kali
+  # type the same command directly at the SSH-style login shell's prompt.
+  run bash -c 'cat > "$HOME/check-shell.zsh"' <<'ZSH'
+{
+  print -r -- "user=$USER_LINE"
+  bindkey '^Xq'
+  [[ $PROMPT == *starship* ]] && print prompt-ready
+  if [[ -n $TMUX ]]; then tmux display-message -p 'tmux-session=#{session_name}'
+  elif ! tmux has-session 2>/dev/null; then print plain-ssh; fi
+} > "$HOME/terminal-result"
+ZSH
+  if [[ $distro == arch ]]; then
+    run bash -c 'cat > "$HOME/.tmux.conf"' <<'TMUX'
+set -g default-command "exec zsh -ic 'source ~/check-shell.zsh'"
+TMUX
+    run env SSH_TTY=/dev/pts/fixture timeout 30 script -qec 'stty rows 30 cols 100; exec zsh -lic "exit 0"' /dev/null </dev/null > "$fixture/terminal"
+    run grep -Fxq 'tmux-session=main' terminal-result
+  else
+    run env SSH_TTY=/dev/pts/fixture timeout 30 script -qE never -ec 'zsh -il' /dev/null > "$fixture/terminal" <<'KEYS'
+source ~/check-shell.zsh
 exit 0
 KEYS
-  grep -q 'user=kept' "$fixture/terminal"
-  grep -q "Xq.*backward-word" "$fixture/terminal"
-  grep -q prompt-ready "$fixture/terminal"
-  if [[ $distro == arch ]]; then grep -q fixture-tmux "$fixture/terminal"; else ! grep -q fixture-tmux "$fixture/terminal" || exit 1; fi
+    run grep -Fxq plain-ssh terminal-result
+  fi
+  run grep -Fxq 'user=kept' terminal-result
+  run grep -q 'Xq.*backward-word' terminal-result
+  run grep -Fxq prompt-ready terminal-result
   if [[ $distro == kali ]]; then
     run bash -c 'mkdir -p ~/.dotfiles-private; cp /remote/test/fixtures/private-install ~/.dotfiles-private/install; chmod +x ~/.dotfiles-private/install'
     # The control and the hook use the exact same writable external file.

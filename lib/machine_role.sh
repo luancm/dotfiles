@@ -13,7 +13,7 @@ has_hyprland() {
 }
 
 load_machine_role() {
-    local role=$1 identity=$2 key package os
+    local role=$1 identity=$2 operation=${3:-install} key package os
     role_configs=()
     role_packages=()
     role_recipes=()
@@ -33,10 +33,17 @@ load_machine_role() {
                 [[ $os != mac || $OSTYPE == darwin* ]] || continue
                 role_packages+=("$package")
             done < "$DOTFILES/lib/tools.list"
-            role_recipes=(build_tools git_tools go nvm sesh starship tmux-plugins zsh-login)
-            if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile); else role_recipes+=(docker); fi
+            role_packages+=(starship)
+            role_recipes=(build_tools git_tools go nvm sesh atuin-import tmux-plugins zsh-login)
+            if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile docker)
+            elif command -v pacman >/dev/null; then role_recipes+=(docker); fi
             if command -v pacman >/dev/null; then role_recipes+=(yay); fi
-            if has_hyprland; then role_recipes+=(pipewire satty session_management wayle); fi
+            if has_hyprland; then
+                role_recipes+=(pipewire satty)
+                if linux_distribution_is arch && command -v Hyprland >/dev/null && command -v yay >/dev/null; then
+                    role_recipes+=(session_management wayle)
+                fi
+            fi
             ;;
         kali-study)
             linux_distribution_is kali || { echo 'The kali-study role requires Kali Linux.' >&2; return 1; }
@@ -46,6 +53,10 @@ load_machine_role() {
             ;;
         *) printf 'Unknown machine role: %s\n' "$role" >&2; return 1 ;;
     esac
+    if [[ $operation == update ]]; then
+        role_recipes=()
+        if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile); fi
+    fi
 }
 
 has_role_tool() {
@@ -55,7 +66,6 @@ has_role_tool() {
 
 preview_machine_role() {
     local role=$1 identity=$2 tool
-    load_machine_role "$role" "$identity" || return 1
     printf 'Machine role: %s\nIntegration identity: %s\n' "$role" "$identity"
     printf 'Shell config: %s\ntmux startup: %s\n' "$role_shell" "$role_tmux"
     printf 'Config directories: %s\n' "${role_configs[*]:-none}"

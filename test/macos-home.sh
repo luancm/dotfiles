@@ -9,11 +9,18 @@ tar -xf "$1" -C "$remote"
 git -C "$remote" init -q
 git -C "$remote" config user.name Fixture
 git -C "$remote" config user.email fixture@example.invalid
+git -C "$remote" config commit.gpgsign false
 git -C "$remote" ls-files --others --exclude-standard -z > "$HOME/fixture-paths"
 git -C "$remote" add --pathspec-from-file="$HOME/fixture-paths" --pathspec-file-nul
 git -C "$remote" commit -qm baseline
 git clone -q --no-local "$remote" "$HOME/.dotfiles"
 cd "$HOME/.dotfiles"
+git config --global include.path author.inc
+git config --file "$HOME/author.inc" user.signingkey "$HOME/.ssh/fixture.pub"
+printf 'fixture setting\n' > "$HOME/settings"
+ln -s settings "$HOME/.localrc"
+cp "$HOME/settings" "$HOME/.localrc.backup"
+chmod 644 "$HOME/settings" "$HOME/.localrc.backup"
 printf '%s\n' 'export FIXTURE_LOCAL=kept' > "$HOME/.zshrc"
 ./install --preview --identity work | grep -Fx 'Machine role: default'
 [[ ! -e $HOME/.config/dotfiles/machine.conf ]]
@@ -29,6 +36,8 @@ git -C "$remote" commit -qm 'Fixture binding update'
 ./update --yes
 [[ $(git rev-parse HEAD) == "$(git -C "$remote" rev-parse HEAD)" ]]
 grep -Fx '# fixture update' zsh/base_keybinds.zsh
+[[ $(git config --global commit.gpgsign) == true && $(git config --global tag.gpgsign) == true ]]
+[[ -L $HOME/.localrc && $(stat -f %Lp "$HOME/settings") == 600 && $(stat -f %Lp "$HOME/.localrc.backup") == 600 ]]
 
 # The control and isolated hook both address the same disposable file.
 outside=$2

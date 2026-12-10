@@ -64,4 +64,12 @@ jobs:
           echo "$STARSHIP_SHA256_X86_64  $RUNNER_TEMP/starship.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/starship.tar.gz" -C "$RUNNER_TEMP" starship
           sudo install "$RUNNER_TEMP/starship" /usr/local/bin/starship
-      - run: test/install-smoke.sh
+      - name: Test with Kali's shipped Zsh startup file
+        env:
+          KALI_DEFAULTS_REV: 76c5b1cabf38b12c8f6478e962285f1bf8de8750
+          KALI_ZSHRC_SHA256: 56ad0fc1f9cb19c6c8f3c1db7e370ba79629b8c08d645350e7697ba5fd58a3ed
+        run: |
+          export KALI_ZSHRC="$RUNNER_TEMP/kali.zshrc"
+          curl -fsSLo "$KALI_ZSHRC" "https://gitlab.com/kalilinux/packages/kali-defaults/-/raw/$KALI_DEFAULTS_REV/etc/skel/.zshrc"
+          echo "$KALI_ZSHRC_SHA256  $KALI_ZSHRC" | sha256sum -c -
+          test/install-smoke.sh

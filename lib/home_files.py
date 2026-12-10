@@ -139,6 +139,13 @@ class Changes:
             verb = 'Remove' if new is None else 'Create' if old is None else 'Change'
             print(f'{verb} ~/{path.relative_to(self.files.home)}', flush=True)
 
+    def backup(self, path, old):
+        backup = path.with_name(path.name + '.backup.dotfiles')
+        saved = self.files.state(backup)
+        if saved is not None and saved != old:
+            raise ValueError(f'Existing backup needs review: {backup}')
+        self.add(backup, old)
+
     def apply(self):
         applied = []
         for path, (old, _) in self.entries.items():

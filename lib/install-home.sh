@@ -87,7 +87,6 @@ done
 preview_machine_role "$role" "$identity"
 printf 'Selected home actions: %s\n' "${selected[*]:-none}"
 if (( FORGET_ANSWERS )); then printf 'Reset on apply: %s\n' "$(install_answers_path)" >&2; fi
-load_machine_role "$role" "$identity"
 activate=1
 for tool in "${role_required[@]}"; do has_role_tool "$tool" || activate=0; done
 printf '\0'

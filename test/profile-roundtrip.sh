@@ -59,13 +59,19 @@ for distro in kali arch; do
     run bash -c 'printf "kali-study\nwork\n\nn\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/menu"
     grep -q 'tmux startup: manual' "$fixture/menu"
     run bash -c '! grep -q ^role= ~/.config/dotfiles/machine.conf'
+    run bash -c 'printf "kali-study\nwork\n\ny\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/applied"
+    identity=work
+  else
+    run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=personal\n" > ~/.config/dotfiles/machine.conf'
+    run .dotfiles/install --yes
+    identity=personal
+    run bash -c '[[ -n $(find ~/.config/opencode -type l -print -quit) ]]'
   fi
-  run .dotfiles/install --role "$role" --identity work --yes || { echo "FAIL: $role could not be applied"; exit 1; }
   run .dotfiles/install --yes
   run .dotfiles/install --preview > "$fixture/saved"
   grep -qx "Machine role: $role" "$fixture/saved"
   run grep -qx "role=$role" .config/dotfiles/machine.conf
-  run grep -qx profile=work .config/dotfiles/machine.conf
+  run grep -qx "profile=$identity" .config/dotfiles/machine.conf
   if [[ $distro == arch ]]; then
     run bash -c '[[ $(git config --global user.name) == Fixture ]]' || { echo 'FAIL: existing Git identity was lost'; exit 1; }
   fi

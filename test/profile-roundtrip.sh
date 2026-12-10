@@ -104,6 +104,18 @@ for distro in kali arch; do
     identity=work
   else
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=personal\n" > ~/.config/dotfiles/machine.conf'
+    # Force a short backup write during publication. The original, saved
+    # choices and directory must survive exactly as they were before apply.
+    run bash -c 'mkdir -p .config/nvim; head -c 262144 /dev/zero > .config/nvim/init.lua'
+    original=$(run sha256sum .config/nvim/init.lua)
+    if run bash -c 'ulimit -f 64; trap "" XFSZ; exec .dotfiles/install --yes 2>&1' > "$fixture/short-write"; then
+      echo 'FAIL: install reported success after a short write'; exit 1
+    fi
+    grep -Fq 'File too large' "$fixture/short-write"
+    [[ $(run sha256sum .config/nvim/init.lua) == "$original" ]]
+    run bash -c '[[ $(< .config/dotfiles/machine.conf) == profile=personal ]]'
+    if [[ $(run ls -A .config/nvim) != init.lua ]]; then echo 'FAIL: partial backup remained after failed install'; exit 1; fi
+    run mv .config/nvim/init.lua original-init
     run bash -c 'printf "\n\ny\nfixture@example.invalid\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/arch-install"
     run bash -c '[[ $(git config --global --get user.email) == fixture@example.invalid ]]'
     identity=personal

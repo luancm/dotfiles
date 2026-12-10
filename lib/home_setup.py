@@ -9,11 +9,39 @@ import stat
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 from home_files import Changes, HomeFiles, NEW_DIRECTORY
 from home_worker import worker
+
+
+class HomePlan(NamedTuple):
+    description: str
+    role: str
+    identity: str
+    shell: str
+    activate: str
+    preview: str
+    reset: str
+    actions: str
+    groups: str
+    choices: str
+
+
+def read_home_plan(raw, preview, reset):
+    # lib/install-home.sh can be from a newer fast-forward. Check its v1
+    # response before interpreting any choices or publishing the revision.
+    fields = raw.decode().split('\0')
+    if fields.pop() or len(fields) != len(HomePlan._fields):
+        raise ValueError('Incompatible home plan: expected the NUL-terminated v1 record')
+    plan = HomePlan(*fields)
+    if plan.identity not in ('work', 'personal', 'unknown') or plan.activate not in ('0', '1'):
+        raise ValueError('Incompatible home plan: invalid identity or shell activation')
+    if plan.preview != str(int(preview)) or plan.reset != str(int(reset)):
+        raise ValueError('Incompatible home plan: preview or reset differs from the request')
+    return plan
 
 
 def tree(root, directories=False):
@@ -423,6 +451,7 @@ def main():
     files = HomeFiles(home)
     env = environment(home)
     env['DOTFILES_COMMAND'] = command
+    env['DOTFILES_HOME_PLAN_VERSION'] = '1'
     interactive = (sys.stdin.isatty() and not preview and command == 'install'
                    and not any(a in ('--yes', '-y') for a in args)
                    and not any(env.get(k) == '1' for k in ('DOTFILES_YES', 'DOTFILES_NONINTERACTIVE')))
@@ -442,18 +471,17 @@ def main():
             source, changes = fast_forward(files, scratch(), env)
         raw = worker(['bash', str(source / 'lib/install-home.sh'), *args], env, source,
                      interactive=interactive)
-        description, fields = raw.split(b'\0', 1)
-        role, identity, shell, activate, _, reset, actions, groups, choices = fields[:-1].decode().split('\0')
-        print(description.decode(), end='', flush=True)
-        actions, groups = actions.split(), groups.split()
-        configure(changes, config / 'dotfiles/machine.conf', role, identity, choices.split())
-        shell_config(changes, shell, activate == '1')
-        links(changes, config, groups, source)
+        plan = read_home_plan(raw, preview, '--forget-answers' in args)
+        print(plan.description, end='', flush=True)
+        actions = plan.actions.split()
+        configure(changes, config / 'dotfiles/machine.conf', plan.role, plan.identity, plan.choices.split())
+        shell_config(changes, plan.shell, plan.activate == '1')
+        links(changes, config, plan.groups.split(), source)
         if 'agents' in actions:
             agent_links(changes, config)
         if 'localrc' in actions:
             secure_localrc(changes, source)
-        if reset == '1':
+        if plan.reset == '1':
             changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
         changes.report()
         if 'git' in actions:

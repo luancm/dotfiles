@@ -250,3 +250,32 @@ ZSHENV
   [[ $(cat "$fixture/home/$distro/.config/dotfiles/machine.conf") == "$before" ]]
   echo "PASS: $distro role, repeat install, fast-forward updates and SSH terminal"
 done
+
+# The running updater must understand the Bash response from a different
+# revision. This fixture emits the frozen v1 record independently of the
+# current producer, including empty action and config selections.
+distro=kali
+echo ID=kali > "$fixture/os-release"
+publish_plan() {
+  cat > "$fixture/remote/lib/install-home.sh" <<PLAN
+#!/usr/bin/env bash
+printf 'Cross-revision selection\n\0'
+printf '%s\0' '$1' '$2' zsh/profiles/kali-study.zsh 1 0 0 '' '' 'home_ssh_key=no home_private_hook=no'
+PLAN
+  git -C "$fixture/remote" add -- lib/install-home.sh
+  git_fixture "Plan for $1/$2"
+}
+publish_plan kali-study work
+run .dotfiles/update --yes > "$fixture/compatible"
+grep -Fxq 'Cross-revision selection' "$fixture/compatible"
+before=$(run git -C .dotfiles rev-parse HEAD)
+[[ $before == "$(git -C "$fixture/remote" rev-parse HEAD)" ]]
+run cp .config/dotfiles/machine.conf before-incompatible
+publish_plan work kali-study
+if run bash -c 'exec .dotfiles/update --yes 2>&1' > "$fixture/incompatible"; then
+  echo 'FAIL: updater accepted swapped role and identity fields'; exit 1
+fi
+grep -Fq 'Incompatible home plan' "$fixture/incompatible"
+[[ $(run git -C .dotfiles rev-parse HEAD) == "$before" ]]
+run cmp before-incompatible .config/dotfiles/machine.conf
+echo 'PASS: cross-revision home plan and incompatible update refusal'

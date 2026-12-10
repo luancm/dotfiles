@@ -22,11 +22,15 @@ git_fixture baseline
 printf 'dev:x:%s:%s:Fixture:/home/dev:/bin/bash\n' "$(id -u)" "$(id -g)" > "$fixture/passwd"
 extra_mounts=()
 run() {
+    local -a release_mount=()
+    if [[ $distro == kali && -x $fixture/home/kali/.local/bin/starship ]]; then
+      release_mount=(--ro-bind "$fixture/disabled" "$(command -v starship)")
+    fi
     "$bwrap" --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin \
       --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc /etc \
       --ro-bind "$fixture/os-release" /etc/os-release --ro-bind "$fixture/passwd" /etc/passwd \
       --dev /dev --proc /proc --tmpfs /tmp --dir /fixture --bind "$fixture/outside" /fixture/outside --bind "$fixture/home/$distro" /home/dev \
-      "${extra_mounts[@]}" --dir /tools --ro-bind "$bwrap" /tools/bwrap --ro-bind "$fixture/remote" /remote \
+      "${extra_mounts[@]}" "${release_mount[@]}" --dir /tools --ro-bind "$bwrap" /tools/bwrap --ro-bind "$fixture/remote" /remote \
       --chdir /home/dev --clearenv --setenv HOME /home/dev --setenv USER dev \
       --setenv TERM xterm-256color --setenv PATH /home/dev/bin:/tools:/usr/local/bin:/usr/bin:/bin -- "$@" | cat
 }
@@ -91,6 +95,10 @@ for distro in kali arch; do
     run grep -qx 'export USER_LINE=kept' .zshrc
     if run grep -Fq '# Managed by dotfiles: shell startup' .zshrc; then echo 'FAIL: shell enabled with missing starship'; exit 1; fi
     extra_mounts=()
+    # Model the pinned release as the only usable Starship, off the login PATH.
+    mkdir -p "$fixture/home/kali/.local/bin"
+    cp "$(command -v starship)" "$fixture/home/kali/.local/bin/starship"
+    run bash -c '[[ ! -x $(type -P starship) && -x $HOME/.local/bin/starship ]]'
     run bash -c 'printf "profile=work\nai_backend=none\n" > ~/.config/dotfiles/machine.conf'
     if run bash -c '.dotfiles/install --preview >/tmp/redirected'; then
       echo 'FAIL: setup accepted an outside output file'; exit 1

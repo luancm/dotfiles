@@ -2,7 +2,7 @@
 
 # Starship prompt: from the package manager, or else the pinned release
 # binary (STARSHIP_VERSION in lib/versions.env) into ~/.local/bin.
-if command -v starship > /dev/null; then
+if has_role_tool starship; then
   log_success 'Dependency `starship` already installed'
   return 0
 fi

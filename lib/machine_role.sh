@@ -61,7 +61,8 @@ load_machine_role() {
 
 has_role_tool() {
     local path
-    path=$(type -P "$1") && [[ -f $path && -x $path ]]
+    if path=$(type -P "$1") && [[ -f $path && -x $path ]]; then return 0; fi
+    [[ $1 == starship && -f $HOME/.local/bin/starship && -x $HOME/.local/bin/starship ]]
 }
 
 preview_machine_role() {

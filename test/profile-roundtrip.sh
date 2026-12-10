@@ -44,6 +44,22 @@ for distro in kali arch; do
   printf 'ID=%s\n' "$distro" > "$fixture/os-release"
   mkdir -p "$fixture/home/$distro"
   run git clone -q --no-local /remote /home/dev/.dotfiles
+  if [[ $distro == kali ]]; then
+    # Each read-only mount exposes a different part of the account home
+    # under another name in the invoking process's mount namespace.
+    for shared in "$fixture/home/kali" "$fixture/home" "$fixture/home/kali/.dotfiles/zsh"; do
+      extra_mounts=(--ro-bind "$shared" '/fixture/second view')
+      for command in install update; do
+        if run bash -c 'exec ".dotfiles/$1" --preview 2>&1' _ "$command" > "$fixture/mount-log"; then
+          echo "FAIL: $command accepted an external mount alias of the home"; exit 1
+        fi
+        grep -Fq 'Home files are also mounted at /fixture/second view' "$fixture/mount-log" || {
+          cat "$fixture/mount-log" >&2; exit 1
+        }
+      done
+    done
+    extra_mounts=()
+  fi
   if [[ $distro == kali && -n ${KALI_ZSHRC:-} ]]; then
     cp -- "$KALI_ZSHRC" "$fixture/home/kali/.zshrc"
   fi

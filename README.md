@@ -108,7 +108,8 @@ and Starship. Its config selection leaves the desktop in place.
 Keep managed folders inside your account home until `./install` or `./update`
 finishes. For example, wait for the command to exit before moving `~/.config`
 to another location. A container that deliberately shares your home will see
-updates to those files.
+updates to those files. Linux home setup checks the invoking process's mount
+table and stops if another mount exposes home files at a path outside the home.
 
 The preview lists missing tools and managed paths, including repo-owned links
 that a narrower role will remove. A missing shell prerequisite defers shell

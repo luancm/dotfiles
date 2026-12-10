@@ -1,6 +1,7 @@
 """Publish managed files relative to the account home. Never edit a destination inode in place."""
 import contextlib
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -24,6 +25,40 @@ class HomeFiles:
                 point = Path(destination.rsplit(' (', 1)[0])
                 if point != home and point.is_relative_to(home):
                     self.submounts.append(point)
+
+    def check_home_mount(self):
+        """Reject a second mount exposing any of this home outside its pathname."""
+        if os.uname().sysname != 'Linux':
+            return
+
+        def mount_path(field):
+            # mountinfo octal-escapes whitespace and backslashes in path fields.
+            raw = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), field)
+            path = Path(os.fsdecode(raw))
+            if not path.is_absolute():
+                raise ValueError('Cannot identify the home mount path')
+            return path
+
+        device = f'{os.major(self.device)}:{os.minor(self.device)}'.encode()
+        mounts = {}
+        with open('/proc/self/mountinfo', 'rb') as listing:
+            for record in listing:
+                mount_id, _, number, root, point, _ = record.split(b' ', 5)
+                if number == device:
+                    mounts[mount_id.decode()] = (mount_path(root), mount_path(point))
+        if self.mount not in mounts:
+            raise ValueError('Cannot identify the home mount in this namespace')
+        root, point = mounts.pop(self.mount)
+        home_root = root / self.home.relative_to(point)
+        for root, point in mounts.values():
+            if home_root.is_relative_to(root):
+                alias = point / home_root.relative_to(root)
+            elif root.is_relative_to(home_root):
+                alias = point
+            else:
+                continue
+            if not alias.is_relative_to(self.home):
+                raise ValueError(f'Home files are also mounted at {alias}')
 
     @staticmethod
     def mount_id(fd):

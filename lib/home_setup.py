@@ -358,6 +358,7 @@ def check_output_descriptors(home):
             if path.is_absolute() and path.is_relative_to(home) and path.exists():
                 files = HomeFiles(home)
                 try:
+                    files.check_home_mount()
                     with files.parent(path) as (parent, leaf):
                         allowed = os.path.samestat(info, os.stat(leaf, dir_fd=parent, follow_symlinks=False))
                         files.check_fd(fd)
@@ -403,6 +404,7 @@ def main():
                    and not any(env.get(k) == '1' for k in ('DOTFILES_YES', 'DOTFILES_NONINTERACTIVE')))
     with contextlib.ExitStack() as stack:
         stack.callback(os.close, files.fd)
+        files.check_home_mount()
         fcntl.flock(files.fd, fcntl.LOCK_EX)
         # Inspect the checkout and config parents against the account's mount.
         with files.parent(ROOT / 'install'):

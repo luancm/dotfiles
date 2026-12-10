@@ -49,7 +49,7 @@ def check_path(path):
 
 def check_fd(raw):
     name = descriptor(raw)
-    if name in ('/dev/null<char 1:3>', '/dev/tty<char 5:0>', '/memfd:home-worker'):
+    if name in ('/dev/null<char 1:3>', '/dev/tty<char 5:0>', '/memfd:home-worker', '/memfd:home-worker (deleted)'):
         return
     if name.startswith(('pipe:[', 'anon_inode:[eventfd]')):
         return

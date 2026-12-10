@@ -21,6 +21,25 @@ while (( $# )); do
     shift
 done
 source "$DOTFILES/lib/package_installer.sh"
+source "$DOTFILES/lib/download.sh"
+# Older installs have no receipt. Show the release recipe's exact destination
+# before replacing a regular executable there. Leave package-manager links alone.
+starship_binary=$HOME/.local/bin/starship
+release_starship=false
+if [[ $PKG_MANAGER == apt && -f $starship_binary && -x $starship_binary && ! -L $starship_binary ]]; then
+    release_starship=true
+fi
+describe_starship_update() {
+    local action
+    if $release_starship && [[ $mode == update ]]; then
+        for action in "$@"; do
+            if [[ $action == starship ]]; then
+                printf 'Starship: replace %s with the checksum-verified %s release.\n' "$starship_binary" "$STARSHIP_VERSION"
+                return
+            fi
+        done
+    fi
+}
 arch_packages=false
 if [[ $PKG_MANAGER == pacman || $PKG_MANAGER == yay ]] && linux_distribution_is arch; then
     arch_packages=true
@@ -36,6 +55,7 @@ if (( preview )); then
         printf 'System %s preview\n' "$mode"
         load_machine_role "$role" "$identity" "$mode"
         preview_machine_role "$role" "$identity"
+        describe_starship_update "${role_packages[@]}"
         if $arch_packages && [[ $mode == update ]]; then describe_arch_upgrade; fi
     done
     exit 0
@@ -46,7 +66,6 @@ if dotfiles_noninteractive; then
 fi
 if [[ -z $mode ]]; then mode=$(prompt_choice 'System setup' Install Update Cancel); fi
 [[ $mode != cancel ]] || exit 0
-source "$DOTFILES/lib/download.sh"
 load_machine_role "$role" "$identity" "$mode"
 # Select by the same names that appeared in the preview; an empty selection cancels.
 actions=("${role_packages[@]}" "${role_recipes[@]}")
@@ -64,6 +83,7 @@ if [[ $selection != all ]]; then
     actions=("${requested[@]}")
 fi
 printf 'Selected for %s: %s\n' "$mode" "${actions[*]}"
+describe_starship_update "${actions[@]}"
 if $arch_packages && [[ $mode == update ]]; then
     describe_arch_upgrade
     prompt_confirmation 'Continue to full system upgrade confirmation?' n || exit 0
@@ -113,12 +133,14 @@ for action in "${actions[@]}"; do
             tmux-plugins) (source "$DOTFILES/lib/dependencies/tmux.sh") ;;
             *) (source "$DOTFILES/lib/dependencies/$action.sh") ;;
         esac
+    elif [[ $action == starship && $mode == install ]]; then
+        (source "$DOTFILES/lib/dependencies/starship.sh")
     elif [[ $mode == install ]]; then
-        if [[ $action == starship ]] && ! is_package_available starship; then
-            (source "$DOTFILES/lib/dependencies/starship.sh")
-        else
-            install_package "$action"
-        fi
+        install_package "$action"
+    elif [[ $action == starship ]] && $release_starship; then
+        install_starship_release "$(release_arch)"
+    elif [[ $action == starship && $PKG_MANAGER == apt ]] && ! is_package_installed starship; then
+        echo 'No apt or local release installation of Starship to update.'
     else
         pkg=$(get_package_name "$action")
         case $PKG_MANAGER in

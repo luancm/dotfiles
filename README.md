@@ -144,6 +144,11 @@ Once the new entry points are present, use `./update` for a fast-forward and
 home config refresh with the saved role and identity. Use `./setup-system`
 separately for Arch packages or services and Mac Brewfile installs or upgrades.
 
+On Kali, selecting Starship in `./setup-system update` refreshes a release
+installation at `~/.local/bin/starship` using the pinned archive and checksum.
+The preview shows the version and destination. An apt-managed installation
+uses the scoped apt upgrade.
+
 ### Arch system upgrades
 
 Run `./setup-system update --preview` to see the scope. On Arch, choosing Update

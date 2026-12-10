@@ -38,3 +38,48 @@ grep -Fqx 'DEBIAN_FRONTEND=noninteractive apt install -y zsh' "$CALLS"
 printf 'Update\nzsh\ny\n' | system_menu
 grep -Fqx 'apt-get install --only-upgrade --yes -- zsh' "$CALLS"
 if grep -q 'starship' "$CALLS"; then echo 'unselected package requested'; exit 1; fi
+
+# Select an existing release install on a Kali host whose apt index lacks
+# Starship. Use a disposable pin and tarball through the real checksum path.
+mkdir -p "$fixture/checkout" "$fixture/release" "$HOME/.local/bin"
+cp -R "$root/lib" "$root/setup-system" "$fixture/checkout/"
+root=$fixture/checkout
+export ARCHIVE="$fixture/starship.tar.gz"
+printf '#!/bin/sh\necho old-release\n' > "$HOME/.local/bin/starship"
+printf '#!/bin/sh\necho new-release\n' > "$fixture/release/starship"
+chmod +x "$HOME/.local/bin/starship" "$fixture/release/starship"
+tar -czf "$ARCHIVE" -C "$fixture/release" starship
+checksum=$(sha256sum "$ARCHIVE" | cut -d' ' -f1)
+printf '\nSTARSHIP_VERSION=v9.9.9\nSTARSHIP_SHA256_X86_64=%s\nSTARSHIP_SHA256_AARCH64=%s\n' \
+  "$checksum" "$checksum" >> "$root/lib/versions.env"
+cat > "$fixture/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+while [[ $1 != -o ]]; do shift; done
+printf '%s\n' "$3" >> "$CALLS"
+cp "$ARCHIVE" "$2"
+STUB
+chmod +x "$fixture/bin/curl"
+export PATH="$HOME/.local/bin:$PATH"
+: > "$CALLS"
+printf 'Update\nstarship\nn\n' | system_menu
+[[ ! -s $CALLS && $(starship) == old-release ]]
+printf 'Update\nstarship\ny\n' | system_menu
+[[ $(starship) == new-release ]] || { echo 'FAIL: selected release Starship was not updated'; exit 1; }
+grep -Eq '^https://github.com/starship/starship/releases/download/v9\.9\.9/starship-(x86_64|aarch64)-unknown-linux-musl.tar.gz$' "$CALLS"
+if grep -q apt "$CALLS"; then echo 'FAIL: release update also requested apt'; exit 1; fi
+"$root/setup-system" update --preview > "$fixture/out"
+grep -Fq 'v9.9.9' "$fixture/out"
+grep -Fq '.local/bin/starship' "$fixture/out"
+echo invalid > "$ARCHIVE"
+if printf 'Update\nstarship\ny\n' | system_menu; then echo 'FAIL: accepted a bad release checksum'; exit 1; fi
+[[ $(starship) == new-release ]]
+
+mv "$HOME/.local/bin/starship" "$fixture/other-install"
+ln -s "$fixture/other-install" "$HOME/.local/bin/starship"
+printf '#!/bin/sh\ntest "$1 $2" = "-s starship"\n' > "$fixture/bin/dpkg"
+chmod +x "$fixture/bin/dpkg"
+: > "$CALLS"
+printf 'Update\nstarship\ny\n' | system_menu
+grep -Fqx 'apt-get install --only-upgrade --yes -- starship' "$CALLS"
+[[ -L $HOME/.local/bin/starship && $(starship) == new-release ]]

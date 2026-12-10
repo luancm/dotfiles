@@ -51,7 +51,7 @@ download_verified() {
 # install_release_binary NAME URL SHA256: put the NAME binary from a verified
 # .tar.gz into ~/.local/bin (the zshrc puts it on PATH).
 install_release_binary() {
-  local name="$1" url="$2" expected="$3" tmp binary
+  local name="$1" url="$2" expected="$3" tmp binary pending bindir="$HOME/.local/bin"
   tmp="$(mktemp -d)" || return 1
   if ! download_verified "$url" "$expected" "$tmp/release.tar.gz" ||
     ! tar -xzf "$tmp/release.tar.gz" -C "$tmp"; then
@@ -64,9 +64,14 @@ install_release_binary() {
     rm -rf "$tmp"
     return 1
   fi
-  if ! mkdir -p "$HOME/.local/bin" || ! install -m 755 "$binary" "$HOME/.local/bin/$name"; then
-    log_error "Could not install \`$name\` to ~/.local/bin"
+  if ! mkdir -p "$bindir" || [[ -d $bindir/$name ]] || ! pending=$(mktemp "$bindir/.$name.XXXXXX"); then
+    log_error "Could not prepare $bindir/$name"
     rm -rf "$tmp"
+    return 1
+  fi
+  if ! install -m 755 "$binary" "$pending" || ! mv -f "$pending" "$bindir/$name"; then
+    log_error "Could not install \`$name\` to ~/.local/bin"
+    rm -rf "$tmp" "$pending"
     return 1
   fi
   rm -rf "$tmp"
@@ -75,4 +80,16 @@ install_release_binary() {
     *) export PATH="$HOME/.local/bin:$PATH" ;;
   esac
   log_info "Installed \`$name\` to ~/.local/bin"
+}
+
+install_starship_release() {
+  local arch=$1 sha_var
+  if [[ -z $arch ]]; then
+    log_error 'No pinned Starship release for this CPU'
+    return 1
+  fi
+  sha_var="STARSHIP_SHA256_${arch^^}"
+  install_release_binary starship \
+    "https://github.com/starship/starship/releases/download/${STARSHIP_VERSION}/starship-${arch}-unknown-linux-musl.tar.gz" \
+    "${!sha_var}"
 }

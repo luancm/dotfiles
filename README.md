@@ -149,6 +149,10 @@ Once the new entry points are present, use `./update` for a fast-forward and
 home config refresh with the saved role and identity. Use `./setup-system`
 separately for Arch packages or services and Mac Brewfile installs or upgrades.
 
+On macOS, use the final HTTPS clone URL for your remote. The updater resolves
+that hostname and passes its addresses to Git for the fetch. A redirect to
+another hostname may require updating the remote URL.
+
 On Kali, selecting Starship in `./setup-system update` refreshes a release
 installation at `~/.local/bin/starship` using the pinned archive and checksum.
 The preview shows the version and destination. An apt-managed installation

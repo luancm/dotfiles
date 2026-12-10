@@ -5,11 +5,13 @@ import os
 from pathlib import Path
 import pwd
 import resource
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
@@ -98,6 +100,24 @@ class Checkout(NamedTuple):
     source: Path  # Revision to read during this run.
 
 
+def https_resolve_options(remote):
+    """Supply libcurl with addresses while leaving the HTTPS URL and TLS checks intact."""
+    if not remote.lower().startswith('https://'):
+        return []
+    url = urlsplit(remote)
+    host = url.hostname
+    if not host or ':' in host:  # An IPv6 literal already needs no DNS.
+        return []
+    port = url.port or 443
+    endpoints = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses = []
+    for family, _, _, _, address in endpoints:
+        ip = f'[{address[0]}]' if family == socket.AF_INET6 else address[0]
+        if ip not in addresses:
+            addresses.append(ip)
+    return ['-c', f'http.curloptResolve={host}:{port}:{",".join(addresses)}']
+
+
 def fast_forward(root, changes, stage, env):
     files = changes.files
     if not (root / '.git').is_dir() or (root / '.git').is_symlink():
@@ -123,6 +143,12 @@ def fast_forward(root, changes, stage, env):
            '-C', str(staged)]
     index = worker(git + ['ls-files', '--cached', '-z'], git_env, staged, stage)
     tracked = {Path(os.fsdecode(name)) for name in index.split(b'\0') if name}
+    if sys.platform == 'darwin':
+        # Ask Git which upstream pull will use, including local URL rewrites.
+        # Only the trusted caller looks up its hostname. Git and hooks retain
+        # the sandbox's denial of host service sockets and Mach lookups.
+        remote = worker(git + ['ls-remote', '--get-url'], git_env, staged, stage)
+        git += https_resolve_options(os.fsdecode(remote).rstrip('\n'))
     worker(git + ['pull', '--no-rebase', '--ff-only'], git_env, staged, stage, online=True)
     updated = {}
     remaining = set(original)
@@ -387,7 +413,8 @@ def optional_hook(changes, stage, command, env, public, private):
                     target = permanent / target.relative_to(source)
                     break
             resolved = target.resolve()
-            if not resolved.is_relative_to(home):
+            # A symlink in the incoming tree can differ from the live one.
+            if not path.resolve().is_relative_to(home) or not resolved.is_relative_to(home):
                 raise ValueError(f'Private hook proposed a link outside the home: {rel}')
             if any(resolved.is_relative_to(folder) or target.is_relative_to(folder) for folder in scratch_dirs):
                 raise ValueError(f'Private hook link refers to scratch space: {rel}')

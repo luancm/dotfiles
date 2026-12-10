@@ -48,6 +48,11 @@ load_machine_role() {
     esac
 }
 
+has_role_tool() {
+    local path
+    path=$(type -P "$1") && [[ -f $path && -x $path ]]
+}
+
 preview_machine_role() {
     local role=$1 identity=$2 tool
     load_machine_role "$role" "$identity" || return 1
@@ -57,6 +62,6 @@ preview_machine_role() {
     printf 'Home actions: %s\n' "${role_home_actions[*]:-none}"
     printf 'System packages: %s\nSystem actions: %s\n' "${role_packages[*]}" "${role_recipes[*]:-none}"
     for tool in "${role_required[@]}"; do
-        command -v "$tool" >/dev/null || printf 'Missing %s (use ./setup-system)\n' "$tool"
+        has_role_tool "$tool" || printf 'Missing %s (use ./setup-system)\n' "$tool"
     done
 }

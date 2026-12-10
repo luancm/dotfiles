@@ -89,6 +89,6 @@ printf 'Selected home actions: %s\n' "${selected[*]:-none}"
 if (( FORGET_ANSWERS )); then printf 'Reset on apply: %s\n' "$(install_answers_path)" >&2; fi
 load_machine_role "$role" "$identity"
 activate=1
-for tool in "${role_required[@]}"; do command -v "$tool" >/dev/null || activate=0; done
+for tool in "${role_required[@]}"; do has_role_tool "$tool" || activate=0; done
 printf '\0'
 printf '%s\0' "$role" "$identity" "$role_shell" "$activate" "$preview" "$FORGET_ANSWERS" "${selected[*]}" "${role_configs[*]}" "${choices[*]}"

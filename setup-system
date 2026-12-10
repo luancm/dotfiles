@@ -73,6 +73,18 @@ prompt_confirmation 'Apply these system actions?' n || exit 0
 # Homebrew normally checks and upgrades installed dependents and periodically
 # cleans the prefix. Keep this explicit operation scoped to its selection.
 export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+skip_brew_upgrade() {
+    local package=$1 pattern
+    [[ -f $DOTFILES/homebrew/exclude.local ]] || return 1
+    while IFS= read -r pattern || [[ -n $pattern ]]; do
+        [[ $pattern =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ $package != *"$pattern"* ]] || return 0
+    done < "$DOTFILES/homebrew/exclude.local"
+    return 1
+}
+# Read by system recipes that distinguish Darwin and Linux.
+# shellcheck disable=SC2034
+if [[ $OSTYPE == darwin* ]]; then is_mac_os=true; else is_mac_os=false; fi
 for action in "${actions[@]}"; do
     recipe=false
     for item in "${role_recipes[@]}"; do [[ $item != "$action" ]] || recipe=true; done
@@ -90,7 +102,7 @@ for action in "${actions[@]}"; do
                         while IFS= read -r name; do
                             [[ -n $name ]] || continue
                             grep -Fxq -- "$name" <<< "$members" || continue
-                            brew upgrade "--$kind" "$name"
+                            skip_brew_upgrade "$name" || brew upgrade "--$kind" "$name"
                         done <<< "$outdated"
                     done
                 fi ;;
@@ -107,7 +119,7 @@ for action in "${actions[@]}"; do
     else
         pkg=$(get_package_name "$action")
         case $PKG_MANAGER in
-            brew) if brew list --versions "$pkg" >/dev/null; then brew upgrade "$pkg"; fi ;;
+            brew) if ! skip_brew_upgrade "$pkg" && brew list --versions "$pkg" >/dev/null; then brew upgrade "$pkg"; fi ;;
             apt) _ensure_apt_updated; sudo apt-get install --only-upgrade --yes -- "$pkg" ;;
             *) printf 'Scoped upgrade unavailable for %s on %s.\n' "$pkg" "$PKG_MANAGER" >&2; exit 1 ;;
         esac

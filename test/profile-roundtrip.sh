@@ -36,8 +36,21 @@ for distro in kali arch; do
     run git config --global user.email fixture@example.invalid
   fi
   role=default; [[ $distro != kali ]] || role=kali-study
+  if [[ $distro == arch ]]; then run bash /remote/test/arch-system-update.sh; fi
   if [[ $distro == kali ]]; then
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=work\nai_backend=none\n" > ~/.config/dotfiles/machine.conf'
+    run .dotfiles/install --preview > "$fixture/legacy"
+    grep -qx 'Machine role: default' "$fixture/legacy"
+    run .dotfiles/setup-system --preview --role kali-study > "$fixture/system"
+    grep -qx 'System packages: zsh starship' "$fixture/system"
+    run bash /remote/test/system-role.sh
+    touch "$fixture/disabled"
+    extra_mounts=(--ro-bind "$fixture/disabled" "$(command -v starship)")
+    run .dotfiles/install --role kali-study --yes
+    run grep -qx 'export USER_LINE=kept' .zshrc
+    if run grep -q 'source ' .zshrc; then echo 'FAIL: shell enabled with missing starship'; exit 1; fi
+    extra_mounts=()
+    run bash -c 'printf "profile=work\nai_backend=none\n" > ~/.config/dotfiles/machine.conf'
     if run bash -c '.dotfiles/install --preview >/tmp/redirected'; then
       echo 'FAIL: setup accepted an outside output file'; exit 1
     fi
@@ -49,6 +62,8 @@ for distro in kali arch; do
   fi
   run .dotfiles/install --role "$role" --identity work --yes || { echo "FAIL: $role could not be applied"; exit 1; }
   run .dotfiles/install --yes
+  run .dotfiles/install --preview > "$fixture/saved"
+  grep -qx "Machine role: $role" "$fixture/saved"
   run grep -qx "role=$role" .config/dotfiles/machine.conf
   run grep -qx profile=work .config/dotfiles/machine.conf
   if [[ $distro == arch ]]; then
@@ -63,7 +78,14 @@ for distro in kali arch; do
   run .dotfiles/update --yes
   run .dotfiles/update --yes
   run bash -c '[[ $(git -C ~/.dotfiles rev-parse HEAD) == $(git -C /remote rev-parse HEAD) ]]'
-  run env SSH_TTY=/dev/pts/fixture script -qec "zsh -ic 'print -- user=\$USER_LINE; bindkey \"^Xq\"; [[ \$PROMPT == *starship* ]] && print prompt-ready'" /dev/null > "$fixture/terminal"
+  # Feed keystrokes to a fresh interactive shell. Suppress input echo so the
+  # markers can only come from the shell evaluating the commands at its prompt.
+  run env SSH_TTY=/dev/pts/fixture script -qE never -ec 'zsh -i' /dev/null > "$fixture/terminal" <<'KEYS'
+print -r -- "user=$USER_LINE"
+bindkey '^Xq'
+[[ $PROMPT == *starship* ]] && print -r -- "prompt-$(print ready)"
+exit 0
+KEYS
   grep -q 'user=kept' "$fixture/terminal"
   grep -q "Xq.*backward-word" "$fixture/terminal"
   grep -q prompt-ready "$fixture/terminal"

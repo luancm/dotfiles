@@ -1,30 +1,59 @@
 """Exercise terminal cancellation in a disposable, unprivileged account."""
+import errno
 import os
 from pathlib import Path
 import pty
+import select
 import signal
 import sys
+import time
 
 
 def cancel(argv, prompts, message):
     transcript = bytearray()
     position = 0
 
-    def respond(fd):
-        nonlocal position
-        data = os.read(fd, 4096)
-        transcript.extend(data)
-        if prompts and prompts[0][0] in transcript[position:]:
-            _, answer = prompts.pop(0)
-            position = len(transcript)
-            os.write(fd, answer)
-        return data
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(argv[0], argv)
 
-    signal.alarm(20)
+    # A closed macOS PTY need not wake pty.spawn's copy loop. Observe the
+    # child separately, then drain any readable output for the assertions.
+    status = None
+    deadline = time.monotonic() + 20
     try:
-        status = pty.spawn(argv, master_read=respond, stdin_read=lambda fd: b'')
+        while time.monotonic() < deadline:
+            if status is None:
+                exited, result = os.waitpid(pid, os.WNOHANG)
+                if exited:
+                    status = result
+            readable, _, _ = select.select([fd], [], [], 0 if status is not None else 0.1)
+            if readable:
+                try:
+                    data = os.read(fd, 4096)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    data = b''  # Linux signals PTY closure with EIO.
+                if data:
+                    transcript.extend(data)
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+                    if prompts and prompts[0][0] in transcript[position:]:
+                        _, answer = prompts.pop(0)
+                        position = len(transcript)
+                        os.write(fd, answer)
+                    continue
+            if status is not None:
+                break
+        else:
+            waiting = prompts[0][0] if prompts else b'child exit'
+            sys.exit(f'Timed out waiting for {waiting!r} in {argv}')
     finally:
-        signal.alarm(0)
+        if status is None:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(fd)
     if (prompts or os.waitstatus_to_exitcode(status) != 130 or message not in transcript
             or b'Traceback' in transcript or b'KeyboardInterrupt' in transcript):
         sys.exit(f'Unexpected cancellation (wait status {status})')

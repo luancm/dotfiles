@@ -31,7 +31,7 @@ cp "$HOME/settings" "$HOME/.localrc.backup"
 chmod 644 "$HOME/settings" "$HOME/.localrc.backup"
 printf '%s\n' 'export FIXTURE_LOCAL=kept' > "$HOME/.zshrc"
 DOTFILES_TEST_DISPOSABLE=1 /usr/bin/python3 -B test/cancel-setup.py
-./install --preview --identity work | grep -Fx 'Machine role: default'
+./install --preview --identity work | grep -Fx '[ .. ] Machine role: default'
 [[ ! -e $HOME/.config/dotfiles/machine.conf ]]
 ./install --identity work --yes
 ./install --yes

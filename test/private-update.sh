@@ -47,7 +47,7 @@ fi
 grep -Fxq '[ .. ] Running your private update script...' hook-log
 if grep -Fq 'Home update complete.' hook-log; then exit 1; fi
 grep -Fq 'Fixture hook requested failure' hook-log
-grep -Fxq 'Home setup stopped: Private update script failed (exit status 1).' hook-log
+grep -Fxq '[FAIL] Home setup stopped: Private update script failed (exit status 1).' hook-log
 [[ $(git -C .dotfiles rev-parse HEAD) == "$public_before" && ! -e .dotfiles/fixture-public ]]
 [[ $(git -C "$DOTFILES_PRIVATE" rev-parse HEAD) == "$private_before" && ! -e $DOTFILES_PRIVATE/update ]]
 [[ ! -e hook-revisions && ! -L private-link ]]

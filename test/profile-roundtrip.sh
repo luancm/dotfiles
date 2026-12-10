@@ -85,7 +85,7 @@ for distro in kali arch; do
   if [[ $distro == kali ]]; then
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=work\nai_backend=none\n" > ~/.config/dotfiles/machine.conf'
     run .dotfiles/install --preview > "$fixture/legacy"
-    grep -qx 'Machine role: default' "$fixture/legacy"
+    grep -Fxq '[ .. ] Machine role: default' "$fixture/legacy"
     run .dotfiles/setup-system --preview --role kali-study > "$fixture/system"
     grep -qx 'System packages: zsh starship' "$fixture/system"
     run bash /remote/test/system-role.sh
@@ -106,14 +106,16 @@ for distro in kali arch; do
       echo 'FAIL: setup accepted an outside output file'; exit 1
     fi
     run .dotfiles/install --preview --role kali-study > "$fixture/preview"
-    grep -qx 'System packages: zsh starship' "$fixture/preview"
+    grep -Fxq '[ .. ] System packages: zsh starship' "$fixture/preview"
+    if grep -v '^\[ \.\. \] ' "$fixture/preview"; then exit 1; fi
     run bash -c 'printf "kali-study\nwork\ny\n\n\n\nn\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/menu"
     grep -Fq 'Create an SSH key pair at ~/.ssh/id_ed25519 if missing? [y/N]' "$fixture/menu"
     grep -Fq 'Run install/update scripts from your private dotfiles checkout? [y/N]' "$fixture/menu"
+    grep -Fq '[ ?? ] Save these choices and apply home changes?' "$fixture/menu"
     grep -q 'tmux startup: manual' "$fixture/menu"
-    grep -Fq 'Setup skipped. No changes applied.' "$fixture/menu"
+    grep -Fq '[ .. ] Setup skipped. No changes applied.' "$fixture/menu"
     run bash -c 'printf "kali-study\nwork\n\n\n" | script -qec "bash -p .dotfiles/install" /dev/null' > "$fixture/enter"
-    grep -Fq 'Setup skipped. No changes applied.' "$fixture/enter"
+    grep -Fq '[ .. ] Setup skipped. No changes applied.' "$fixture/enter"
     run bash -c '! grep -q ^role= ~/.config/dotfiles/machine.conf'
     run bash -c 'printf "kali-study\nwork\n\ny\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/applied"
     grep -Fq '[ OK ] Home setup complete.' "$fixture/applied"
@@ -144,7 +146,7 @@ for distro in kali arch; do
   audit_home .dotfiles/install --yes
   run .dotfiles/install --yes | tail -1 | grep -Fx '[ OK ] Home setup complete. Everything was already up to date.'
   run .dotfiles/install --preview > "$fixture/saved"
-  grep -qx "Machine role: $role" "$fixture/saved"
+  grep -Fxq "[ .. ] Machine role: $role" "$fixture/saved"
   run grep -qx "role=$role" .config/dotfiles/machine.conf
   run grep -qx "profile=$identity" .config/dotfiles/machine.conf
   if [[ $distro == arch ]]; then
@@ -309,7 +311,7 @@ PLAN
 }
 publish_plan kali-study work
 run .dotfiles/update --yes > "$fixture/compatible"
-grep -Fxq 'Cross-revision selection' "$fixture/compatible"
+grep -Fxq '[ .. ] Cross-revision selection' "$fixture/compatible"
 before=$(run git -C .dotfiles rev-parse HEAD)
 [[ $before == "$(git -C "$fixture/remote" rev-parse HEAD)" ]]
 run cp .config/dotfiles/machine.conf before-incompatible

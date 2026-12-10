@@ -211,7 +211,7 @@ class Changes:
     def report(self):
         for path, (old, new) in self.entries.items():
             verb = 'Remove' if new is None else 'Create' if old is None else 'Change'
-            print(f'{verb} ~/{path.relative_to(self.files.home)}', flush=True)
+            print(f'[ .. ] {verb} ~/{path.relative_to(self.files.home)}', flush=True)
 
     def backup(self, path, old):
         backup = path.with_name(path.name + '.backup.dotfiles')

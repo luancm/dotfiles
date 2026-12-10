@@ -377,7 +377,7 @@ def optional_hook(changes, stage, command, env, public, private):
     if not os.access(script, os.X_OK):
         script = private.source / 'install'
     if not os.access(script, os.X_OK):
-        print(f'Skipping private setup: no executable {command} script' +
+        print(f'[ !! ] Skipping private setup: no executable {command} script' +
               (' or install fallback' if command == 'update' else '') +
               f' in {private.path}.')
         return
@@ -545,7 +545,8 @@ def main():
         raw = worker(['bash', str(source / 'lib/install-home.sh'), *args], env, source,
                      step='Reading installer choices', interactive=interactive)
         plan = read_home_plan(raw, preview, '--forget-answers' in args)
-        print(plan.description, end='', flush=True)
+        for line in plan.description.splitlines():
+            print(f'[ .. ] {line}', flush=True)
         actions = plan.actions.split()
         if 'private_hook' in actions:
             private = private_checkout(changes, scratch, env, updating)
@@ -562,9 +563,9 @@ def main():
         if preview:
             return
         if interactive:
-            answer = input('Save these choices and apply home changes? [y/N, Enter skips] ')
+            answer = input('[ ?? ] Save these choices and apply home changes? [y/N, Enter skips] ')
             if answer.strip().lower() not in ('y', 'yes'):
-                print('Setup skipped. No changes applied.', flush=True)
+                print('[ .. ] Setup skipped. No changes applied.', flush=True)
                 return
         if 'git' in actions:
             print('[ .. ] Preparing your Git aliases and defaults...', flush=True)
@@ -595,7 +596,7 @@ if __name__ == '__main__':
     try:
         main()
     except (KeyboardInterrupt, EOFError):
-        print('\nHome setup cancelled.', file=sys.stderr)
+        print('\n[ !! ] Home setup cancelled.', file=sys.stderr)
         sys.exit(130)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        sys.exit(f'Home setup stopped: {error}')
+        sys.exit(f'[FAIL] Home setup stopped: {error}')

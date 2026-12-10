@@ -57,7 +57,7 @@ while (( $# )); do
 done
 load_machine_role "$role" "$identity"
 if (( !preview )) && ! dotfiles_noninteractive && [[ ${DOTFILES_COMMAND:-install} == install ]]; then
-    printf 'Enter keeps the capitalized choice. You can cancel after the preview.\n' >&2
+    log_info 'Enter keeps the capitalized choice. You can cancel after the preview.' >&2
     if linux_distribution_is kali; then
         if [[ $role == kali-study ]]; then other=default; else other=kali-study; fi
         role=$(prompt_choice 'Which machine setup?' "$role" "$other")
@@ -104,7 +104,7 @@ done
 preview_machine_role "$role" "$identity" home
 printf 'Home settings for install and update:\n'
 printf '%s\n' "${summary[@]}"
-if (( FORGET_ANSWERS )); then printf 'Clear saved installer answers on apply: %s\n' "$(install_answers_path)" >&2; fi
+if (( FORGET_ANSWERS )); then log_info "Clear saved installer answers on apply: $(install_answers_path)" >&2; fi
 activate=1
 for tool in "${role_required[@]}"; do has_role_tool "$tool" || activate=0; done
 # v1: preview text and nine fields, each terminated by NUL. Keep the order

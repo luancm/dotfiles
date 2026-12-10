@@ -559,8 +559,13 @@ def main():
         if plan.reset == '1':
             changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
         changes.report()
-        if preview or (interactive and input('Save these choices and apply home changes? [y/N] ').strip().lower() not in ('y', 'yes')):
+        if preview:
             return
+        if interactive:
+            answer = input('Save these choices and apply home changes? [y/N, Enter skips] ')
+            if answer.strip().lower() not in ('y', 'yes'):
+                print('Setup skipped. No changes applied.', flush=True)
+                return
         if 'git' in actions:
             print('[ .. ] Preparing your Git aliases and defaults...', flush=True)
             stage_git_settings(changes, scratch(), env, source, interactive)

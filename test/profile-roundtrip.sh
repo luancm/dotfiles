@@ -111,6 +111,9 @@ for distro in kali arch; do
     grep -Fq 'Create an SSH key pair at ~/.ssh/id_ed25519 if missing? [y/N]' "$fixture/menu"
     grep -Fq 'Run install/update scripts from your private dotfiles checkout? [y/N]' "$fixture/menu"
     grep -q 'tmux startup: manual' "$fixture/menu"
+    grep -Fq 'Setup skipped. No changes applied.' "$fixture/menu"
+    run bash -c 'printf "kali-study\nwork\n\n\n" | script -qec "bash -p .dotfiles/install" /dev/null' > "$fixture/enter"
+    grep -Fq 'Setup skipped. No changes applied.' "$fixture/enter"
     run bash -c '! grep -q ^role= ~/.config/dotfiles/machine.conf'
     run bash -c 'printf "kali-study\nwork\n\ny\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/applied"
     grep -Fq '[ OK ] Home setup complete.' "$fixture/applied"

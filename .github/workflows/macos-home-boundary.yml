@@ -72,4 +72,14 @@ jobs:
           export KALI_ZSHRC="$RUNNER_TEMP/kali.zshrc"
           curl -fsSLo "$KALI_ZSHRC" "https://gitlab.com/kalilinux/packages/kali-defaults/-/raw/$KALI_DEFAULTS_REV/etc/skel/.zshrc"
           echo "$KALI_ZSHRC_SHA256  $KALI_ZSHRC" | sha256sum -c -
-          test/install-smoke.sh
+          # Keep the application and test at the reviewed revision. Show the
+          # isolated PTY transcript when a terminal assertion fails.
+          cat > "$RUNNER_TEMP/fixture-diagnostics" <<'BASH'
+          report_fixture() {
+            if [[ -n ${fixture:-} && -f $fixture/terminal ]]; then
+              tail -c 8192 "$fixture/terminal" | cat -v
+            fi
+          }
+          trap report_fixture ERR
+          BASH
+          BASH_ENV="$RUNNER_TEMP/fixture-diagnostics" test/install-smoke.sh

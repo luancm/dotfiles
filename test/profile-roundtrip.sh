@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Linux integration test. Start in an unprivileged user namespace with bwrap available.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+bwrap=$(command -v bwrap)
+mkdir -p "$fixture"/{remote,home,tools}
+git -C "$root" ls-files -z > "$fixture/paths"
+tar -C "$root" --null -T "$fixture/paths" -cf - | tar -xf - -C "$fixture/remote"
+git -C "$fixture/remote" init -q
+git -C "$fixture/remote" add --pathspec-from-file="$fixture/paths" --pathspec-file-nul
+git_fixture() {
+  git -C "$fixture/remote" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "$1"
+}
+git_fixture baseline
+printf 'dev:x:%s:%s:Fixture:/home/dev:/bin/bash\n' "$(id -u)" "$(id -g)" > "$fixture/passwd"
+run() {
+    "$bwrap" --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin \
+      --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc /etc \
+      --ro-bind "$fixture/os-release" /etc/os-release --ro-bind "$fixture/passwd" /etc/passwd \
+      --dev /dev --proc /proc --tmpfs /tmp --dir /fixture --bind "$fixture/outside" /fixture/outside --bind "$fixture/home/$distro" /home/dev \
+      --dir /tools --ro-bind "$bwrap" /tools/bwrap --ro-bind "$fixture/remote" /remote \
+      --chdir /home/dev --clearenv --setenv HOME /home/dev --setenv USER dev \
+      --setenv TERM xterm-256color --setenv PATH /home/dev/bin:/tools:/usr/local/bin:/usr/bin:/bin -- "$@" | cat
+}
+printf initial > "$fixture/outside"
+for distro in kali arch; do
+  printf 'ID=%s\n' "$distro" > "$fixture/os-release"
+  mkdir -p "$fixture/home/$distro"
+  run git clone -q --no-local /remote /home/dev/.dotfiles
+  run bash -c 'mkdir -p ~/bin; printf "#!/bin/sh\necho fixture-tmux\n" > ~/bin/tmux; chmod +x ~/bin/tmux; echo "export USER_LINE=kept" > ~/.zshrc'
+  role=default; [[ $distro != kali ]] || role=kali-study
+  if [[ $distro == kali ]]; then
+    run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=work\nai_backend=none\n" > ~/.config/dotfiles/machine.conf'
+    if run bash -c '.dotfiles/install --preview >/tmp/redirected'; then
+      echo 'FAIL: setup accepted an outside output file'; exit 1
+    fi
+    run .dotfiles/install --preview --role kali-study > "$fixture/preview"
+    grep -qx 'System packages: zsh starship' "$fixture/preview"
+    run bash -c 'printf "kali-study\nwork\n\nn\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/menu"
+    grep -q 'tmux startup: manual' "$fixture/menu"
+    run bash -c '! grep -q ^role= ~/.config/dotfiles/machine.conf'
+  fi
+  run .dotfiles/install --role "$role" --identity work --yes || { echo "FAIL: $role could not be applied"; exit 1; }
+  run .dotfiles/install --yes
+  run grep -qx "role=$role" .config/dotfiles/machine.conf
+  run grep -qx profile=work .config/dotfiles/machine.conf
+done
+printf "\nbindkey '^Xq' backward-word\n" >> "$fixture/remote/zsh/base_keybinds.zsh"
+git -C "$fixture/remote" add -- zsh/base_keybinds.zsh
+git_fixture binding
+for distro in kali arch; do
+  printf 'ID=%s\n' "$distro" > "$fixture/os-release"
+  run .dotfiles/update --yes
+  run .dotfiles/update --yes
+  run bash -c '[[ $(git -C ~/.dotfiles rev-parse HEAD) == $(git -C /remote rev-parse HEAD) ]]'
+  run env SSH_TTY=/dev/pts/fixture script -qec "zsh -ic 'print -- user=\$USER_LINE; bindkey \"^Xq\"; [[ \$PROMPT == *starship* ]] && print prompt-ready'" /dev/null > "$fixture/terminal"
+  grep -q 'user=kept' "$fixture/terminal"
+  grep -q "Xq.*backward-word" "$fixture/terminal"
+  grep -q prompt-ready "$fixture/terminal"
+  if [[ $distro == arch ]]; then grep -q fixture-tmux "$fixture/terminal"; else ! grep -q fixture-tmux "$fixture/terminal" || exit 1; fi
+  if [[ $distro == kali ]]; then
+    run bash -c 'mkdir -p ~/.dotfiles-private; cp /remote/test/fixtures/private-install ~/.dotfiles-private/install; chmod +x ~/.dotfiles-private/install'
+    # The control and the hook use the exact same writable external file.
+    run bash -c 'printf control > /fixture/outside'
+    run strace -f -qq -e trace=%file -o /home/dev/hook.trace .dotfiles/install --private-hook --yes
+    run test -f hook-output
+    run grep -E 'openat.*"/fixture/outside".*O_WRONLY.*= -1 EROFS' hook.trace
+    [[ $(cat "$fixture/outside") == control ]]
+    run bash -c 'cp ~/.config/dotfiles/machine.conf ~/before; printf "\n\n\nn\n" | script -qec ".dotfiles/install --forget-answers" /dev/null; cmp ~/before ~/.config/dotfiles/machine.conf' > "$fixture/reset"
+    run .dotfiles/install --no-private-hook --role default --yes
+    run test -L .config/nvim/init.lua
+    run bash -c 'mkdir -p ~/.config/ghostty; echo mine > ~/.config/ghostty/user-owned; .dotfiles/install --role kali-study --yes; test ! -L ~/.config/nvim/init.lua && grep -qx mine ~/.config/ghostty/user-owned'
+  fi
+  echo "PASS: $distro role, repeat install, fast-forward updates and SSH terminal"
+done

@@ -1,0 +1,411 @@
+"""Coordinate the Bash installer, disposable workers and managed home changes."""
+import contextlib
+import fcntl
+import os
+from pathlib import Path
+import pwd
+import resource
+import stat
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'lib'))
+from home_files import Changes, HomeFiles
+from home_worker import worker
+
+
+def tree(root):
+    """Enumerate leaves, treating directory symlinks as links."""
+    if not root.is_dir():
+        return
+    def fail(error):
+        raise error
+    for directory, dirs, names in os.walk(root, onerror=fail):
+        for name in sorted(dirs.copy()):
+            path = Path(directory, name)
+            if path.is_symlink():
+                dirs.remove(name)
+                yield path
+        for name in sorted(names):
+            yield Path(directory, name)
+
+
+def write_stage(path, entry):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    kind, mode, data = entry
+    if kind == 'link':
+        path.symlink_to(data)
+    else:
+        path.write_bytes(data)
+        path.chmod(mode)
+
+
+def stage_state(path):
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return ('link', 0, os.readlink(path))
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError(f'Unsupported staged file: {path.name}')
+    return ('file', stat.S_IMODE(info.st_mode), path.read_bytes())
+
+
+def environment(home):
+    keys = ('PATH', 'LANG', 'LC_ALL', 'TERM', 'XDG_CURRENT_DESKTOP', 'XDG_CONFIG_HOME',
+            'DOTFILES_NONINTERACTIVE', 'DOTFILES_YES', 'DOTFILES_ANSWERS_FILE')
+    env = {k: os.environ[k] for k in keys if k in os.environ}
+    env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0')
+    return env
+
+
+def fast_forward(files, stage, env):
+    if not (ROOT / '.git').is_dir() or (ROOT / '.git').is_symlink():
+        raise ValueError('Update requires a standalone clone inside the account home')
+    for special in ('commondir', 'worktrees', 'objects/info/alternates', 'index.lock'):
+        if (ROOT / '.git' / special).exists():
+            raise ValueError(f'Cannot stage this checkout: .git/{special}')
+    staged = stage / 'checkout'
+    staged.mkdir()
+    original = {}
+    for path in tree(ROOT):
+        rel = path.relative_to(ROOT)
+        entry = files.state(path)
+        original[rel] = entry
+        write_stage(staged / rel, entry)
+    # Copy empty directories too (a packed repository may have empty refs).
+    for path, dirs, _ in os.walk(ROOT):
+        for name in dirs:
+            source = Path(path, name)
+            if not source.is_symlink():
+                (staged / source.relative_to(ROOT)).mkdir(exist_ok=True, parents=True)
+    git_env = dict(env, HOME=str(stage), TMPDIR=str(stage), GIT_CONFIG_GLOBAL='/dev/null')
+    git = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+           '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'protocol.allow=never',
+           '-c', 'protocol.file.allow=always', '-c', 'protocol.https.allow=always',
+           '-c', 'protocol.ssh.allow=always', '-c', 'fetch.writeCommitGraph=false',
+           '-C', str(staged)]
+    worker(git + ['pull', '--no-rebase', '--ff-only'], git_env, staged, stage, online=True)
+    changes = Changes(files)
+    remaining = set(original)
+    # Apply refs after the corresponding objects and working tree contents.
+    def order(path):
+        rel = path.relative_to(staged)
+        return (rel.parts[:2] == ('.git', 'refs') or str(rel) == '.git/HEAD', str(rel))
+    for path in sorted(tree(staged), key=order):
+        rel = path.relative_to(staged)
+        remaining.discard(rel)
+        value = stage_state(path)
+        if value != original.get(rel):
+            changes.entries[ROOT / rel] = original.get(rel), value
+    for rel in remaining:
+        changes.entries[ROOT / rel] = original[rel], None
+    changes.apply()
+
+
+def content(files, path):
+    state = files.state(path)
+    if state is None:
+        return b'', 0o600
+    if state[0] != 'file':
+        raise ValueError(f'Expected a local file at {path}')
+    return state[2], state[1]
+
+
+def configure(changes, conf, role, identity, choices):
+    data, mode = content(changes.files, conf)
+    managed_keys = tuple((choice.split('=')[0] + '=').encode() for choice in choices)
+    lines = [line for line in data.splitlines(keepends=True)
+             if not line.startswith((b'role=', b'profile=', *managed_keys))]
+    remaining = b''.join(lines)
+    if remaining and not remaining.endswith(b'\n'):
+        remaining += b'\n'
+    changes.add(conf, ('file', mode, remaining + ('\n'.join([f'profile={identity}', f'role={role}', *choices]) + '\n').encode()))
+
+
+def shell_config(changes, shell, activate):
+    home = changes.files.home
+    path = home / '.zshrc'
+    state = changes.files.state(path)
+    if state and state[0] == 'link':
+        if state[2] != str(ROOT / 'zsh/zshrc.symlink'):
+            raise ValueError(f'Refusing to replace unrelated link {path}')
+        data, mode = b'', 0o600
+    else:
+        data, mode = content(changes.files, path)
+    marker = b'# Managed by dotfiles: shell startup\n'
+    legacy = b'# Machine-local stub (untracked). Installers such as locstat append below.\n'
+    configs = {'zsh/zshrc.symlink', 'zsh/profiles/kali-study.zsh'}
+    if shell not in configs:
+        raise ValueError(f'Unknown managed shell: {shell}')
+    def source_line(config):
+        location = f'$HOME/{ROOT.relative_to(home)}/{config}'
+        return f'[ -r "{location}" ] && source "{location}"\n'.encode()
+    managed = {marker, legacy, *(source_line(config) for config in configs)}
+    kept = b''.join(line for line in data.splitlines(keepends=True) if line not in managed)
+    if activate:
+        block = marker + source_line(shell)
+        if shell == 'zsh/zshrc.symlink':
+            kept = block + kept
+        else:
+            if kept and not kept.endswith(b'\n'):
+                kept += b'\n'
+            kept += block
+    if kept or state:
+        changes.add(path, ('file', mode, kept))
+
+
+def links(changes, config, groups):
+    for source in tree(ROOT / '.config'):
+        rel = source.relative_to(ROOT / '.config')
+        dest = config / rel
+        if rel.parts[0] not in groups:
+            if dest.is_symlink() and os.readlink(dest) == str(source):
+                changes.add(dest, None)
+            continue
+        desired = ('link', 0, str(source))
+        old = changes.files.state(dest)
+        if old is not None and old != desired:
+            # Leave a recoverable copy of a displaced configuration.
+            backup = dest.with_name(dest.name + '.backup.dotfiles')
+            saved = changes.files.state(backup)
+            if saved is not None and saved != old:
+                raise ValueError(f'Existing backup needs review: {backup}')
+            changes.add(backup, old)
+        changes.add(dest, desired)
+    if 'hypr' in groups:
+        stub = config / 'hypr/hyprland.lua'
+        if changes.files.state(stub) is None:
+            changes.add(stub, ('file', 0o600, b'require("main")\n'))
+
+
+def agent_links(changes, config):
+    home = changes.files.home
+    agents = home / '.agents'
+    if not (agents / 'AGENTS.md').is_file() or not (agents / 'skills').is_dir():
+        return
+    desired = {home / '.claude/CLAUDE.md': agents / 'AGENTS.md',
+               home / '.codex/AGENTS.md': agents / 'AGENTS.md',
+               config / 'opencode/AGENTS.md': agents / 'AGENTS.md'}
+    for dest in (home / '.claude/skills', home / '.codex/skills'):
+        if dest.parent.name == '.claude' and (dest.is_symlink() or not dest.is_dir()):
+            desired[dest] = agents / 'skills'
+            continue
+        for skill in (agents / 'skills').iterdir():
+            if skill.is_dir():
+                desired[dest / skill.name] = skill
+        if dest.is_dir() and not dest.is_symlink():
+            for link in dest.iterdir():
+                if link.is_symlink() and not link.exists() and os.readlink(link) == str(agents / 'skills' / link.name):
+                    changes.add(link, None)
+    for dest, source in desired.items():
+        if not os.path.lexists(dest):
+            changes.add(dest, ('link', 0, str(source)))
+
+
+def stage_git_settings(changes, stage, env):
+    home = changes.files.home
+    for name in ('.gitconfig', '.gitconfig.local'):
+        state = changes.files.state(home / name)
+        if state is not None:
+            if state[0] != 'file':
+                raise ValueError(f'Review symlinked {name} before applying Git settings')
+            write_stage(stage / name, state)
+    git_env = dict(env, HOME=str(stage), TMPDIR=str(stage), DOTFILES=str(ROOT),
+                   DOTFILES_NONINTERACTIVE='1', XDG_CONFIG_HOME=str(stage / '.config'))
+    worker(['bash', str(ROOT / 'git/install.sh')], git_env, stage, stage)
+    for path in stage.glob('.gitconfig*'):
+        entry = stage_state(path)
+        if entry[0] != 'file':
+            raise ValueError('Expected staged Git settings to be a regular file')
+        # git/install.sh writes the include using its temporary HOME.
+        if path.name == '.gitconfig':
+            entry = ('file', entry[1], entry[2].replace(os.fsencode(stage / '.gitconfig.local'), b'~/.gitconfig.local'))
+        changes.add(home / path.name, entry)
+
+
+def optional_hook(changes, stage, command, env):
+    home = changes.files.home
+    private = Path(os.environ.get('DOTFILES_PRIVATE') or home / '.dotfiles-private')
+    private.relative_to(home)
+    script = private / command
+    if not os.access(script, os.X_OK):
+        script = private / 'install'
+    if not os.access(script, os.X_OK):
+        print('Private hook is unavailable; skipping.')
+        return
+    work = stage / 'home'
+    work.mkdir()
+    temp = stage / 'tmp'
+    temp.mkdir()
+    for name in ('.localrc', '.zshrc', '.gitconfig', '.gitconfig.local'):
+        target = home / name
+        entry = changes.entries[target][1] if target in changes.entries else changes.files.state(target)
+        if entry and entry[0] == 'file':
+            write_stage(work / name, entry)
+    (work / '.dotfiles').symlink_to(ROOT)
+    (work / '.dotfiles-private').symlink_to(private)
+    child_env = dict(env, HOME=str(work), TMPDIR=str(temp), DOTFILES=str(ROOT),
+                     DOTFILES_PRIVATE=str(private), XDG_CONFIG_HOME=str(work / '.config'))
+    worker(['bash', str(script)], child_env, work, stage)
+    for path in tree(work):
+        rel = path.relative_to(work)
+        if rel.parts[0] in ('.dotfiles', '.dotfiles-private'):
+            continue
+        entry = stage_state(path)
+        if entry[0] == 'link':
+            target = Path(entry[2])
+            if target.is_relative_to(work):
+                target = home / target.relative_to(work)
+            resolved = (home / rel.parent / target).resolve()
+            if not resolved.is_relative_to(home):
+                raise ValueError(f'Private hook proposed a link outside the home: {rel}')
+            entry = ('link', 0, str(target))
+        elif os.fsencode(stage) in entry[2]:
+            raise ValueError(f'Private hook output refers to scratch space: {rel}')
+        dest = home / rel
+        old = changes.files.state(dest)
+        if old is not None and old != entry and dest not in changes.entries:
+            backup = dest.with_name(dest.name + '.backup.dotfiles')
+            saved = changes.files.state(backup)
+            if saved is not None and saved != old:
+                raise ValueError(f'Existing backup needs review: {backup}')
+            changes.add(backup, old)
+        changes.add(dest, entry)
+
+
+def ssh_key(changes, stage, env):
+    key = changes.files.home / '.ssh/id_ed25519'
+    public = key.with_suffix('.pub')
+    if changes.files.state(key) and changes.files.state(public):
+        return
+    if changes.files.state(key) or changes.files.state(public):
+        raise ValueError('Existing SSH key pair is incomplete; review it before generating a key')
+    if not sys.stdin.isatty():
+        raise ValueError('SSH key generation needs a terminal for the passphrase')
+    child = dict(env, HOME=str(stage), TMPDIR=str(stage))
+    worker(['ssh-keygen', '-t', 'ed25519', '-f', str(stage / key.name)], child, stage, stage, interactive=True)
+    for path in (key, public):
+        changes.add(path, stage_state(stage / path.name))
+
+
+def check_output_descriptors(home):
+    rejected = False
+    for fd in (1, 2):
+        info = os.fstat(fd)
+        # Terminals, anonymous pipes and /dev/null are reporting channels.
+        allowed = os.isatty(fd) or os.path.samestat(info, os.stat('/dev/null'))
+        if stat.S_ISFIFO(info.st_mode):
+            if sys.platform == 'darwin':
+                try:
+                    fcntl.fcntl(fd, 50, bytes(1024))
+                except OSError:
+                    allowed = True  # anonymous pipe, no filesystem path
+            else:
+                allowed = os.readlink(f'/proc/self/fd/{fd}').startswith('pipe:[')
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            if sys.platform == 'darwin':
+                name = os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).split(b'\0', 1)[0])  # F_GETPATH
+            else:
+                name = os.readlink(f'/proc/self/fd/{fd}')
+            path = Path(name)
+            if path.is_absolute() and path.is_relative_to(home) and path.exists():
+                files = HomeFiles(home)
+                try:
+                    with files.parent(path) as (parent, leaf):
+                        allowed = os.path.samestat(info, os.stat(leaf, dir_fd=parent, follow_symlinks=False))
+                        files.check_fd(fd)
+                except (ValueError, OSError):
+                    allowed = False
+                finally:
+                    os.close(files.fd)
+        if not allowed:
+            replacement = os.open('/dev/null', os.O_WRONLY)
+            os.dup2(replacement, fd)
+            os.close(replacement)
+            rejected = True
+    if rejected:
+        raise ValueError('Refusing an output descriptor outside the home; use a terminal or pipe')
+
+
+def main():
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    os.closerange(3, limit if limit != resource.RLIM_INFINITY else os.sysconf('SC_OPEN_MAX'))
+    check_output_descriptors(home)
+    if os.getuid() == 0 or os.getuid() != os.geteuid() or os.getgid() != os.getegid():
+        raise ValueError('Run home setup as your own unprivileged user')
+    command, *args = sys.argv[1:]
+    preview = '--preview' in args or any(a in ('--help', '-h') for a in args)
+    if '--help' in args or '-h' in args:
+        print(f'Usage: ./{command} [--preview] [--role ROLE] [--identity work|personal] [--forget-answers] [--yes]')
+        return
+    if Path(os.environ['HOME']) != home:
+        raise ValueError('HOME must be the invoking account home')
+    ROOT.relative_to(home)
+    if ROOT == home:
+        raise ValueError('Use a checkout in a subdirectory of the account home')
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
+    if not config.is_absolute() or '..' in config.parts:
+        raise ValueError('Invalid XDG_CONFIG_HOME')
+    config.relative_to(home)
+    files = HomeFiles(home)
+    env = environment(home)
+    env['DOTFILES_COMMAND'] = command
+    interactive = (sys.stdin.isatty() and not preview and command == 'install'
+                   and not any(a in ('--yes', '-y') for a in args)
+                   and not any(env.get(k) == '1' for k in ('DOTFILES_YES', 'DOTFILES_NONINTERACTIVE')))
+    with contextlib.ExitStack() as stack:
+        stack.callback(os.close, files.fd)
+        fcntl.flock(files.fd, fcntl.LOCK_EX)
+        # Inspect the checkout and config parents against the account's mount.
+        with files.parent(ROOT / 'install'):
+            pass
+        files.state(config / 'dotfiles/machine.conf')
+        def scratch():
+            return Path(stack.enter_context(tempfile.TemporaryDirectory(dir=home)))
+        if command == 'update' and not preview:
+            fast_forward(files, scratch(), env)
+        raw = worker(['bash', str(ROOT / 'lib/install-home.sh'), *args], env, ROOT,
+                     interactive=interactive)
+        description, fields = raw.split(b'\0', 1)
+        role, identity, shell, activate, _, reset, actions, groups, choices = fields[:-1].decode().split('\0')
+        print(description.decode(), end='', flush=True)
+        actions, groups = actions.split(), groups.split()
+        changes = Changes(files)
+        configure(changes, config / 'dotfiles/machine.conf', role, identity, choices.split())
+        shell_config(changes, shell, activate == '1')
+        links(changes, config, groups)
+        if 'agents' in actions:
+            agent_links(changes, config)
+        if 'localrc' in actions:
+            path = home / '.localrc'
+            data, mode = content(files, path)
+            if files.state(path) is None:
+                data = (ROOT / '.localrc.example').read_bytes()
+            changes.add(path, ('file', mode & 0o700, data))
+        if reset == '1':
+            changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
+        changes.report()
+        if 'git' in actions:
+            print('Apply managed Git settings', flush=True)
+        if preview or (interactive and input('Apply this home setup? [y/N] ').strip().lower() not in ('y', 'yes')):
+            return
+        if 'git' in actions:
+            stage_git_settings(changes, scratch(), env)
+        if 'ssh_key' in actions:
+            ssh_key(changes, scratch(), env)
+        if 'private_hook' in actions:
+            optional_hook(changes, scratch(), command, env)
+        changes.apply()
+        if 'private_hook' in actions and 'agents' in actions:
+            refreshed = Changes(files)
+            agent_links(refreshed, config)
+            refreshed.apply()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as error:
+        sys.exit(f'Home setup stopped: {error}')

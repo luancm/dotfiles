@@ -125,6 +125,7 @@ def fast_forward(root, changes, stage, env):
     for special in ('commondir', 'worktrees', 'objects/info/alternates', 'index.lock'):
         if (root / '.git' / special).exists():
             raise ValueError(f'Cannot stage this checkout: .git/{special}')
+    print(f'[ .. ] Checking {root.name} for updates...', flush=True)
     staged = stage / 'checkout'
     staged.mkdir()
     original = {}
@@ -404,6 +405,7 @@ def optional_hook(changes, stage, command, env, public, private):
     locations[work] = home
     child_env = dict(env, HOME=str(work), TMPDIR=str(temp), DOTFILES=str(public.source),
                      DOTFILES_PRIVATE=str(private.source), XDG_CONFIG_HOME=str(work / '.config'))
+    print(f'[ .. ] Running your private {script.name} script...', flush=True)
     worker(['bash', str(script)], child_env, work, stage, step=f'Private {script.name} script')
     for path in tree(work):
         rel = path.relative_to(work)
@@ -440,12 +442,14 @@ def ssh_key(changes, stage, env):
     key = changes.files.home / '.ssh/id_ed25519'
     public = key.with_suffix('.pub')
     if changes.files.state(key) and changes.files.state(public):
+        print('[ OK ] Keeping the existing SSH key pair.', flush=True)
         return
     if changes.files.state(key) or changes.files.state(public):
         raise ValueError('Check ~/.ssh/id_ed25519 and its .pub file. One is missing. Both were left untouched.')
     if not sys.stdin.isatty():
         raise ValueError('SSH key generation needs a terminal for the passphrase')
     child = dict(env, HOME=str(stage), TMPDIR=str(stage))
+    print('[ .. ] Generating an SSH key pair...', flush=True)
     worker(['ssh-keygen', '-t', 'ed25519', '-f', str(stage / key.name)], child, stage, stage,
            step='SSH key generation', interactive=True)
     for path in (key, public):
@@ -558,16 +562,28 @@ def main():
         if preview or (interactive and input('Save these choices and apply home changes? [y/N] ').strip().lower() not in ('y', 'yes')):
             return
         if 'git' in actions:
+            print('[ .. ] Preparing your Git aliases and defaults...', flush=True)
             stage_git_settings(changes, scratch(), env, source, interactive)
         if 'ssh_key' in actions:
             ssh_key(changes, scratch(), env)
         if 'private_hook' in actions:
             optional_hook(changes, scratch(), command, env, public, private)
+        changed = bool(changes.entries)
+        if changed:
+            print('[ .. ] Applying changes to your home directory...', flush=True)
         changes.apply()
         if 'private_hook' in actions and 'agents' in actions:
             refreshed = Changes(files)
             agent_links(refreshed, config)
+            if refreshed.entries:
+                print('[ .. ] Linking agent instructions and skills...', flush=True)
+                changed = True
             refreshed.apply()
+
+    result = 'Home update complete.' if updating else 'Home setup complete.'
+    if not changed:
+        result += ' Everything was already up to date.'
+    print(f'[ OK ] {result}', flush=True)
 
 
 if __name__ == '__main__':

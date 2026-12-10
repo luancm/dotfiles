@@ -113,6 +113,8 @@ for distro in kali arch; do
     grep -q 'tmux startup: manual' "$fixture/menu"
     run bash -c '! grep -q ^role= ~/.config/dotfiles/machine.conf'
     run bash -c 'printf "kali-study\nwork\n\ny\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/applied"
+    grep -Fq '[ OK ] Home setup complete.' "$fixture/applied"
+    if grep -Fq 'Home setup complete.' "$fixture/menu" "$fixture/preview"; then exit 1; fi
     identity=work
   else
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=personal\n" > ~/.config/dotfiles/machine.conf'
@@ -131,10 +133,13 @@ for distro in kali arch; do
     run mv .config/nvim/init.lua original-init
     run bash -c 'printf "\n\ny\nfixture@example.invalid\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/arch-install"
     run bash -c '[[ $(git config --global --get user.email) == fixture@example.invalid ]]'
+    grep -Fq 'Preparing your Git aliases and defaults...' "$fixture/arch-install"
+    grep -Fq 'Applying changes to your home directory...' "$fixture/arch-install"
     identity=personal
     run bash -c '[[ -n $(find ~/.config/opencode -type l -print -quit) ]]'
   fi
   audit_home .dotfiles/install --yes
+  run .dotfiles/install --yes | tail -1 | grep -Fx '[ OK ] Home setup complete. Everything was already up to date.'
   run .dotfiles/install --preview > "$fixture/saved"
   grep -qx "Machine role: $role" "$fixture/saved"
   run grep -qx "role=$role" .config/dotfiles/machine.conf

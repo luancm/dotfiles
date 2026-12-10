@@ -44,6 +44,8 @@ git -C "$remote" commit -qm 'Add update hook'
 if .dotfiles/update --yes > hook-log 2>&1; then
     echo 'FAIL: update accepted a failed private hook'; exit 1
 fi
+grep -Fxq '[ .. ] Running your private update script...' hook-log
+if grep -Fq 'Home update complete.' hook-log; then exit 1; fi
 grep -Fq 'Fixture hook requested failure' hook-log
 grep -Fxq 'Home setup stopped: Private update script failed (exit status 1).' hook-log
 [[ $(git -C .dotfiles rev-parse HEAD) == "$public_before" && ! -e .dotfiles/fixture-public ]]
@@ -53,7 +55,7 @@ grep -Fxq 'Home setup stopped: Private update script failed (exit status 1).' ho
 git -C "$remote" rm -q -- fail-hook
 git -C "$remote" commit -qm 'Allow update'
 for _ in 1 2; do
-    .dotfiles/update --yes
+    .dotfiles/update --yes | tail -1 | grep -F '[ OK ] Home update complete.'
     [[ $(git -C .dotfiles rev-parse HEAD) == "$(git -C /remote rev-parse HEAD)" ]]
     [[ $(git -C "$DOTFILES_PRIVATE" rev-parse HEAD) == "$(git -C "$remote" rev-parse HEAD)" ]]
     printf 'public-v2\nprivate-v2\n' | cmp - hook-revisions

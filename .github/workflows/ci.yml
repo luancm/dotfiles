@@ -56,3 +56,45 @@ jobs:
           curl -fsSLo "$KALI_ZSHRC" "https://gitlab.com/kalilinux/packages/kali-defaults/-/raw/$KALI_DEFAULTS_REV/etc/skel/.zshrc"
           echo "$KALI_ZSHRC_SHA256  $KALI_ZSHRC" | sha256sum -c -
           test/install-smoke.sh
+
+  macos-home:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # On PRs the seed is the head. Only the HTTPS pull brings in the
+          # merge commit at GITHUB_REF. The bundle carries no runner credentials.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exercise home setup and a GitHub HTTPS update as a non-admin user
+        run: |
+          bash_bin="$(brew --prefix bash)/bin"
+          if [[ ! -x "$bash_bin/bash" ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash
+          fi
+          account=dotfilesfixture
+          account_uid=730
+          [[ -z "$(dscl . -search /Users UniqueID "$account_uid")" ]]
+          if id "$account" >/dev/null 2>&1; then exit 1; fi
+          sudo dscl . -create "/Users/$account"
+          sudo dscl . -create "/Users/$account" UniqueID "$account_uid"
+          sudo dscl . -create "/Users/$account" PrimaryGroupID 20
+          sudo dscl . -create "/Users/$account" NFSHomeDirectory "/Users/$account"
+          sudo dscl . -create "/Users/$account" UserShell /bin/bash
+          sudo install -d -m 700 -o "$account" -g staff "/Users/$account"
+          fixture=$(mktemp -d /Users/Shared/dotfiles-probe.XXXXXX)
+          git bundle create "$fixture/seed.bundle" HEAD
+          install -m 555 test/macos-home.sh "$fixture/test-home"
+          chmod 755 "$fixture"
+          chmod 444 "$fixture/seed.bundle"
+          outside=/Users/Shared/dotfiles-fixture-outside
+          [[ ! -e $outside && ! -L $outside ]]
+          sudo install -m 600 -o "$account" /dev/null "$outside"
+          cd "$fixture"
+          set -o pipefail
+          sudo -u "$account" -H /usr/bin/env -i HOME="/Users/$account" USER="$account" \
+            TERM=xterm PATH="$bash_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            "$bash_bin/bash" ./test-home "$fixture/seed.bundle" "$outside" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF" "$GITHUB_SHA" 2>&1 | cat

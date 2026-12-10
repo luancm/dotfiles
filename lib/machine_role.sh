@@ -26,7 +26,7 @@ load_machine_role() {
             role_configs=(atuin ghostty mise nvim themes tmux)
             if [[ $identity == personal ]]; then role_configs+=(opencode); fi
             if has_hyprland; then role_configs+=(hypr satty waybar wayle wlogout); fi
-            role_home_actions=(git agents localrc)
+            role_home_actions=(git agents)
             while read -r key _ package os _; do
                 [[ -n $key && $key != \#* ]] || continue
                 [[ $os != linux || $OSTYPE == linux* ]] || continue
@@ -53,6 +53,7 @@ load_machine_role() {
             ;;
         *) printf 'Unknown machine role: %s\n' "$role" >&2; return 1 ;;
     esac
+    role_home_actions+=(localrc)
     if [[ $operation == update ]]; then
         role_recipes=()
         if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile); fi

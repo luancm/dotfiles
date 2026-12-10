@@ -93,17 +93,23 @@ def environment(home):
     return env
 
 
-def fast_forward(files, stage, env):
-    if not (ROOT / '.git').is_dir() or (ROOT / '.git').is_symlink():
+class Checkout(NamedTuple):
+    path: Path    # Permanent location under the account home.
+    source: Path  # Revision to read during this run.
+
+
+def fast_forward(root, changes, stage, env):
+    files = changes.files
+    if not (root / '.git').is_dir() or (root / '.git').is_symlink():
         raise ValueError('Update requires a standalone clone inside the account home')
     for special in ('commondir', 'worktrees', 'objects/info/alternates', 'index.lock'):
-        if (ROOT / '.git' / special).exists():
+        if (root / '.git' / special).exists():
             raise ValueError(f'Cannot stage this checkout: .git/{special}')
     staged = stage / 'checkout'
     staged.mkdir()
     original = {}
-    for path in tree(ROOT, directories=True):
-        rel = path.relative_to(ROOT)
+    for path in tree(root, directories=True):
+        rel = path.relative_to(root)
         entry = files.state(path, directories=True)
         if rel.parts[0] == '.git' and entry[0] == 'link':
             raise ValueError(f'Refusing redirected Git metadata: {rel}')
@@ -118,7 +124,7 @@ def fast_forward(files, stage, env):
     index = worker(git + ['ls-files', '--cached', '-z'], git_env, staged, stage)
     tracked = {Path(os.fsdecode(name)) for name in index.split(b'\0') if name}
     worker(git + ['pull', '--no-rebase', '--ff-only'], git_env, staged, stage, online=True)
-    changes = Changes(files)
+    updated = {}
     remaining = set(original)
     # Apply refs after the corresponding objects and working tree contents.
     def order(path):
@@ -132,14 +138,14 @@ def fast_forward(files, stage, env):
         if old and old[0] == value[0] == 'dir':
             continue
         if value != old:
-            changes.entries[ROOT / rel] = old, value
+            updated[rel] = old, value
     for rel in remaining:
-        changes.entries[ROOT / rel] = original[rel], None
-    for path, (old, _) in changes.entries.items():
-        rel = path.relative_to(ROOT)
+        updated[rel] = original[rel], None
+    for rel, (old, new) in updated.items():
         if old and old[0] != 'dir' and rel.parts[0] != '.git' and rel not in tracked:
             raise ValueError(f'Update would overwrite an untracked checkout file: {rel}')
-    return staged, changes
+        changes.entries[root / rel] = old, new
+    return Checkout(root, staged)
 
 
 def content(files, path):
@@ -167,7 +173,7 @@ def secure_localrc(changes, source):
         target = localrc_target(changes.files, candidate)
         if candidate != path and target.is_dir():
             continue
-        state = changes.files.state(target)
+        state = changes.after(target)
         if state is None:
             if candidate != path:
                 continue
@@ -321,13 +327,25 @@ def stage_git_settings(changes, stage, env, source, interactive):
         changes.add(home / path.name, entry)
 
 
-def optional_hook(changes, stage, command, env):
+def private_checkout(changes, scratch, env, updating):
     home = changes.files.home
-    private = Path(os.environ.get('DOTFILES_PRIVATE') or home / '.dotfiles-private')
-    private.relative_to(home)
-    script = private / command
+    root = Path(os.environ.get('DOTFILES_PRIVATE') or home / '.dotfiles-private')
+    relative = root.relative_to(home)
+    if '..' in relative.parts or root.is_relative_to(ROOT) or ROOT.is_relative_to(root):
+        raise ValueError('Use a separate private checkout inside the account home')
+    if root.is_dir():
+        with changes.files.parent(root / 'install'):
+            pass
+        if updating and os.path.lexists(root / '.git'):
+            return fast_forward(root, changes, scratch(), env)
+    return Checkout(root, root)
+
+
+def optional_hook(changes, stage, command, env, public, private):
+    home = changes.files.home
+    script = private.source / command
     if not os.access(script, os.X_OK):
-        script = private / 'install'
+        script = private.source / 'install'
     if not os.access(script, os.X_OK):
         print('Private hook is unavailable; skipping.')
         return
@@ -339,30 +357,44 @@ def optional_hook(changes, stage, command, env):
         target = home / name
         if name == '.localrc':
             target = localrc_target(changes.files, target)
-        entry = changes.entries[target][1] if target in changes.entries else changes.files.state(target)
+        entry = changes.after(target)
         if entry and entry[0] == 'file':
             write_stage(work / name, entry)
-    (work / '.dotfiles').symlink_to(ROOT)
-    (work / '.dotfiles-private').symlink_to(private)
-    child_env = dict(env, HOME=str(work), TMPDIR=str(temp), DOTFILES=str(ROOT),
-                     DOTFILES_PRIVATE=str(private), XDG_CONFIG_HOME=str(work / '.config'))
+    # Hooks read the incoming trees. Only their separate scratch home is
+    # writable. Translate both spellings of each checkout when exporting links.
+    locations = {}
+    scratch_dirs = [stage]
+    for alias, checkout in (('.dotfiles', public), ('.dotfiles-private', private)):
+        (work / alias).symlink_to(checkout.source)
+        locations[work / alias] = checkout.path
+        locations[checkout.source] = checkout.path
+        if checkout.source != checkout.path:
+            scratch_dirs.append(checkout.source.parent)
+    locations[work] = home
+    child_env = dict(env, HOME=str(work), TMPDIR=str(temp), DOTFILES=str(public.source),
+                     DOTFILES_PRIVATE=str(private.source), XDG_CONFIG_HOME=str(work / '.config'))
     worker(['bash', str(script)], child_env, work, stage)
     for path in tree(work):
         rel = path.relative_to(work)
         if rel.parts[0] in ('.dotfiles', '.dotfiles-private'):
             continue
+        dest = home / rel
         entry = stage_state(path)
         if entry[0] == 'link':
-            target = Path(entry[2])
-            if target.is_relative_to(work):
-                target = home / target.relative_to(work)
-            resolved = (home / rel.parent / target).resolve()
+            target = Path(os.path.abspath(path.parent / entry[2]))
+            for source, permanent in locations.items():
+                if target.is_relative_to(source):
+                    target = permanent / target.relative_to(source)
+                    break
+            resolved = target.resolve()
             if not resolved.is_relative_to(home):
                 raise ValueError(f'Private hook proposed a link outside the home: {rel}')
-            entry = ('link', 0, str(target))
-        elif os.fsencode(stage) in entry[2]:
+            if any(resolved.is_relative_to(folder) or target.is_relative_to(folder) for folder in scratch_dirs):
+                raise ValueError(f'Private hook link refers to scratch space: {rel}')
+            value = str(target) if os.path.isabs(entry[2]) else os.path.relpath(target, dest.parent)
+            entry = ('link', 0, value)
+        elif any(os.fsencode(folder) in entry[2] for folder in scratch_dirs):
             raise ValueError(f'Private hook output refers to scratch space: {rel}')
-        dest = home / rel
         if rel == Path('.localrc') and entry[0] == 'file':
             dest = localrc_target(changes.files, dest)
             entry = ('file', entry[1] & 0o700, entry[2])
@@ -465,15 +497,17 @@ def main():
         files.state(config / 'dotfiles/machine.conf')
         def scratch():
             return Path(stack.enter_context(tempfile.TemporaryDirectory(dir=home)))
-        source = ROOT
         changes = Changes(files)
-        if command == 'update' and not preview:
-            source, changes = fast_forward(files, scratch(), env)
+        updating = command == 'update' and not preview
+        public = fast_forward(ROOT, changes, scratch(), env) if updating else Checkout(ROOT, ROOT)
+        source = public.source
         raw = worker(['bash', str(source / 'lib/install-home.sh'), *args], env, source,
                      interactive=interactive)
         plan = read_home_plan(raw, preview, '--forget-answers' in args)
         print(plan.description, end='', flush=True)
         actions = plan.actions.split()
+        if 'private_hook' in actions:
+            private = private_checkout(changes, scratch, env, updating)
         configure(changes, config / 'dotfiles/machine.conf', plan.role, plan.identity, plan.choices.split())
         shell_config(changes, plan.shell, plan.activate == '1')
         links(changes, config, plan.groups.split(), source)
@@ -493,7 +527,7 @@ def main():
         if 'ssh_key' in actions:
             ssh_key(changes, scratch(), env)
         if 'private_hook' in actions:
-            optional_hook(changes, scratch(), command, env)
+            optional_hook(changes, scratch(), command, env, public, private)
         changes.apply()
         if 'private_hook' in actions and 'agents' in actions:
             refreshed = Changes(files)

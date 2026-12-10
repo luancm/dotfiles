@@ -92,6 +92,8 @@ for distro in kali arch; do
     touch "$fixture/disabled"
     extra_mounts=(--ro-bind "$fixture/disabled" "$(command -v starship)")
     audit_home .dotfiles/install --role kali-study --yes
+    run cmp .dotfiles/.localrc.example .localrc
+    run bash -c '[[ $(stat -c %a .localrc) == 600 ]]'
     run grep -qx 'export USER_LINE=kept' .zshrc
     if run grep -Fq '# Managed by dotfiles: shell startup' .zshrc; then echo 'FAIL: shell enabled with missing starship'; exit 1; fi
     extra_mounts=()
@@ -172,6 +174,7 @@ for distro in kali arch; do
     run grep -Fxq old ".dotfiles/$settings/expand"
     run grep -Fxq old ".dotfiles/$settings/compact/sub/value"
     run git -C .dotfiles diff --quiet "$before"
+    run bash -c 'echo user-setting > .localrc; cp .localrc .localrc.backup; chmod 644 .localrc .localrc.backup'
   fi
   audit_home .dotfiles/update --yes
   run .dotfiles/update --yes
@@ -202,6 +205,7 @@ TMUX
     run env SSH_TTY=/dev/pts/fixture timeout 30 script -qec 'stty rows 30 cols 100; exec zsh -lic "exit 0"' /dev/null </dev/null > "$fixture/terminal"
     run grep -Fxq 'tmux-session=main' terminal-result
   else
+    run bash -c 'grep -Fxq user-setting .localrc && cmp .localrc .localrc.backup && [[ $(stat -c %a .localrc) == 600 && $(stat -c %a .localrc.backup) == 600 ]]'
     if [[ -n ${KALI_ZSHRC:-} ]]; then
       # Exercise the compinit question seen on hosted Ubuntu with Kali's
       # shipped startup file and one empty, world-writable completion folder.
@@ -271,11 +275,18 @@ ZSHENV
   echo "PASS: $distro role, repeat install, fast-forward updates and SSH terminal"
 done
 
+# Advance the public remote again. The incoming private hook needs a file
+# available only at this new public revision.
+distro=kali
+echo ID=kali > "$fixture/os-release"
+echo public-v2 > "$fixture/remote/fixture-public"
+git -C "$fixture/remote" add -- fixture-public
+git_fixture 'Public input for private hook'
+run bash /remote/test/private-update.sh
+
 # The running updater must understand the Bash response from a different
 # revision. This fixture emits the frozen v1 record independently of the
 # current producer, including empty action and config selections.
-distro=kali
-echo ID=kali > "$fixture/os-release"
 publish_plan() {
   cat > "$fixture/remote/lib/install-home.sh" <<PLAN
 #!/usr/bin/env bash

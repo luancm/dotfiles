@@ -186,6 +186,11 @@ class Changes:
                 return None
         return self.files.state(path, directories=directories)
 
+    def after(self, path):
+        if path in self.entries:
+            return self.entries[path][1]
+        return self.before(path)
+
     def add(self, path, value, directories=False):
         old = self.before(path, directories=directories)
         if old != value:

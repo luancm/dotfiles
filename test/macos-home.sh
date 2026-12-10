@@ -3,19 +3,26 @@
 set -euo pipefail
 [[ $(uname -s) == Darwin && $(id -u) != 0 && $(id -un) == dotfilesfixture ]]
 [[ ! -e $HOME/.dotfiles && ! -e $HOME/.gitconfig ]]
-remote=$HOME/fixture-remote
-mkdir "$remote"
-tar -xf "$1" -C "$remote"
-printf 'before\n' > "$remote/.config/nvim/fixture-setting"
-git -C "$remote" init -q
-git -C "$remote" config user.name Fixture
-git -C "$remote" config user.email fixture@example.invalid
-git -C "$remote" config commit.gpgsign false
-git -C "$remote" ls-files --others --exclude-standard -z > "$HOME/fixture-paths"
-git -C "$remote" add --pathspec-from-file="$HOME/fixture-paths" --pathspec-file-nul
-git -C "$remote" commit -qm baseline
-git clone -q --no-local "$remote" "$HOME/.dotfiles"
+git init -q -b fixture "$HOME/.dotfiles"
 cd "$HOME/.dotfiles"
+case $# in
+    5)  # CI supplies an offline seed, then the HTTPS URL, ref and expected SHA.
+        [[ $3 == https://* ]]
+        git fetch -q "$1" HEAD
+        git merge -q --ff-only FETCH_HEAD
+        git remote add github "$3"
+        git config remote.github.fetch "+$4:refs/remotes/github/fixture"
+        git config branch.fixture.remote github
+        git config branch.fixture.merge "$4"
+        ;;
+    2)  # The standalone, offline probe uses a source archive.
+        tar -xf "$1" -C .
+        git ls-files --others --exclude-standard -z > "$HOME/fixture-paths"
+        git add --pathspec-from-file="$HOME/fixture-paths" --pathspec-file-nul
+        git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm baseline
+        ;;
+    *) exit 2 ;;
+esac
 git config --global include.path author.inc
 git config --file "$HOME/author.inc" user.signingkey "$HOME/.ssh/fixture.pub"
 printf 'fixture setting\n' > "$HOME/settings"
@@ -30,6 +37,30 @@ printf '%s\n' 'export FIXTURE_LOCAL=kept' > "$HOME/.zshrc"
 grep -Fx 'profile=work' "$HOME/.config/dotfiles/machine.conf"
 grep -Fx 'export FIXTURE_LOCAL=kept' "$HOME/.zshrc"
 [[ -L $HOME/.config/nvim/init.lua ]]
+if (( $# == 5 )); then
+    if git show-ref --verify --quiet refs/remotes/github/fixture; then exit 1; fi
+    if [[ $(git rev-parse HEAD) != "$5" ]] && git cat-file -e "$5^{commit}" 2>/dev/null; then
+        echo 'FAIL: expected network commit already present in the seed'; exit 1
+    fi
+    ./update --yes
+    [[ $(git rev-parse refs/remotes/github/fixture) == "$5" && $(git rev-parse HEAD) == "$5" ]]
+    echo "PASS: ordinary macOS update fetched $5 over HTTPS"
+fi
+
+# Use a local remote for repeatable incoming content and file/directory changes.
+remote=$HOME/fixture-remote
+git clone -q --no-local "$PWD" "$remote"
+git -C "$remote" config user.name Fixture
+git -C "$remote" config user.email fixture@example.invalid
+git -C "$remote" config commit.gpgsign false
+git remote add fixture "$remote"
+git config branch.fixture.remote fixture
+git config branch.fixture.merge refs/heads/fixture
+printf 'before\n' > "$remote/.config/nvim/fixture-setting"
+git -C "$remote" add -- .config/nvim/fixture-setting
+git -C "$remote" commit -qm 'Fixture file'
+./update --yes
+grep -Fx before "$HOME/.config/nvim/fixture-setting"
 printf '\n# fixture update\n' >> "$remote/zsh/base_keybinds.zsh"
 git -C "$remote" rm -q -- .config/nvim/fixture-setting
 mkdir "$remote/.config/nvim/fixture-setting"

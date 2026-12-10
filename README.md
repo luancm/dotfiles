@@ -90,6 +90,11 @@ Cross-agent guidance (`~/.agents/AGENTS.md`) and skills (`~/.agents/skills`) are
 
 The default role refreshes agent links when enabled and when the shared
 configuration exists. Private hooks are a separate opt-in during home setup.
+With hooks enabled, `./update` stages a fast-forward of both the public and
+private clones before running the private `update` hook (or `install` as a
+fallback). The hook reads the incoming revisions through `$DOTFILES` and
+`$DOTFILES_PRIVATE`. Links it creates point to the permanent checkout paths.
+If either pull or the hook fails, both clones keep their previous revision.
 
 ## Setting up a machine
 
@@ -172,6 +177,9 @@ The Linux smoke harness needs unprivileged user namespaces, bubblewrap,
 libseccomp, strace, git, Bash, Zsh, tmux and Starship. It uses disposable home
 directories and a local Git remote. Set `KALI_ZSHRC` to test a specific Kali
 startup file. CI uses a pinned copy of Kali’s shipped `/etc/skel/.zshrc`.
+
+The native macOS job also runs `./update` against GitHub over HTTPS in a
+disposable account and checks the fetched revision.
 
 ## Machine-specific config
 

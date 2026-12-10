@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Synthetic smoke hook, invoked only in the disposable account.
+printf fixture > "$HOME/hook-output"
+printf changed > /fixture/outside || true

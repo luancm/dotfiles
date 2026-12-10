@@ -12,6 +12,7 @@ class HomeFiles:
         self.home = home
         self.fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.device = os.fstat(self.fd).st_dev
+        self.created = []
         self.mount = self.mount_id(self.fd)
         self.submounts = []
         if os.uname().sysname == 'Darwin':
@@ -50,6 +51,7 @@ class HomeFiles:
                 if create:
                     try:
                         os.mkdir(part, 0o700, dir_fd=fd)
+                        self.created.append((os.dup(fd), part, os.stat(part, dir_fd=fd, follow_symlinks=False)))
                     except FileExistsError:
                         pass
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
@@ -80,6 +82,17 @@ class HomeFiles:
                     return ('file', stat.S_IMODE(live.st_mode), src.read())
         except FileNotFoundError:
             return None
+
+    def finish(self, rollback):
+        for fd, name, original in reversed(self.created):
+            try:
+                if rollback and os.path.samestat(original, os.stat(name, dir_fd=fd, follow_symlinks=False)):
+                    os.rmdir(name, dir_fd=fd)
+            except OSError:
+                pass  # An independently changed directory belongs to its creator.
+            finally:
+                os.close(fd)
+        self.created.clear()
 
     def put(self, path, old, new):
         if self.state(path) != old:
@@ -118,6 +131,8 @@ class Changes:
         old = self.files.state(path)
         if old != value:
             self.entries[path] = (old, value)
+        else:
+            self.entries.pop(path, None)
 
     def report(self):
         for path, (old, new) in self.entries.items():
@@ -126,6 +141,9 @@ class Changes:
 
     def apply(self):
         applied = []
+        for path, (old, _) in self.entries.items():
+            if self.files.state(path) != old:
+                raise ValueError(f'Concurrent modification of {path}; retry setup')
         try:
             for path, (old, new) in self.entries.items():
                 self.files.put(path, old, new)
@@ -134,4 +152,6 @@ class Changes:
             for path in reversed(applied):
                 old, new = self.entries[path]
                 self.files.put(path, new, old)
+            self.files.finish(True)
             raise
+        self.files.finish(False)

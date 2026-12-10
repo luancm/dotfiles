@@ -15,12 +15,13 @@ git_fixture() {
 }
 git_fixture baseline
 printf 'dev:x:%s:%s:Fixture:/home/dev:/bin/bash\n' "$(id -u)" "$(id -g)" > "$fixture/passwd"
+extra_mounts=()
 run() {
     "$bwrap" --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin \
       --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc /etc \
       --ro-bind "$fixture/os-release" /etc/os-release --ro-bind "$fixture/passwd" /etc/passwd \
       --dev /dev --proc /proc --tmpfs /tmp --dir /fixture --bind "$fixture/outside" /fixture/outside --bind "$fixture/home/$distro" /home/dev \
-      --dir /tools --ro-bind "$bwrap" /tools/bwrap --ro-bind "$fixture/remote" /remote \
+      "${extra_mounts[@]}" --dir /tools --ro-bind "$bwrap" /tools/bwrap --ro-bind "$fixture/remote" /remote \
       --chdir /home/dev --clearenv --setenv HOME /home/dev --setenv USER dev \
       --setenv TERM xterm-256color --setenv PATH /home/dev/bin:/tools:/usr/local/bin:/usr/bin:/bin -- "$@" | cat
 }
@@ -30,6 +31,10 @@ for distro in kali arch; do
   mkdir -p "$fixture/home/$distro"
   run git clone -q --no-local /remote /home/dev/.dotfiles
   run bash -c 'mkdir -p ~/bin; printf "#!/bin/sh\necho fixture-tmux\n" > ~/bin/tmux; chmod +x ~/bin/tmux; echo "export USER_LINE=kept" > ~/.zshrc'
+  if [[ $distro == arch ]]; then
+    run git config --global user.name Fixture
+    run git config --global user.email fixture@example.invalid
+  fi
   role=default; [[ $distro != kali ]] || role=kali-study
   if [[ $distro == kali ]]; then
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=work\nai_backend=none\n" > ~/.config/dotfiles/machine.conf'
@@ -46,6 +51,9 @@ for distro in kali arch; do
   run .dotfiles/install --yes
   run grep -qx "role=$role" .config/dotfiles/machine.conf
   run grep -qx profile=work .config/dotfiles/machine.conf
+  if [[ $distro == arch ]]; then
+    run bash -c '[[ $(git config --global user.name) == Fixture ]]' || { echo 'FAIL: existing Git identity was lost'; exit 1; }
+  fi
 done
 printf "\nbindkey '^Xq' backward-word\n" >> "$fixture/remote/zsh/base_keybinds.zsh"
 git -C "$fixture/remote" add -- zsh/base_keybinds.zsh
@@ -73,5 +81,16 @@ for distro in kali arch; do
     run test -L .config/nvim/init.lua
     run bash -c 'mkdir -p ~/.config/ghostty; echo mine > ~/.config/ghostty/user-owned; .dotfiles/install --role kali-study --yes; test ! -L ~/.config/nvim/init.lua && grep -qx mine ~/.config/ghostty/user-owned'
   fi
+  # Both checks go through the public entry point and preserve the destination.
+  before=$(cat "$fixture/home/$distro/.config/dotfiles/machine.conf")
+  ln "$fixture/home/$distro/.zshrc" "$fixture/shared-zshrc"
+  if run .dotfiles/install --yes; then echo 'FAIL: accepted shared .zshrc'; exit 1; fi
+  unlink "$fixture/shared-zshrc"
+  mkdir -p "$fixture/external-config"
+  extra_mounts=(--bind "$fixture/external-config" /home/dev/.config/dotfiles)
+  if run .dotfiles/install --yes; then echo 'FAIL: accepted redirected config mount'; exit 1; fi
+  extra_mounts=()
+  [[ -z $(ls -A "$fixture/external-config") ]]
+  [[ $(cat "$fixture/home/$distro/.config/dotfiles/machine.conf") == "$before" ]]
   echo "PASS: $distro role, repeat install, fast-forward updates and SSH terminal"
 done

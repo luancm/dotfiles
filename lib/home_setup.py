@@ -100,7 +100,7 @@ def fast_forward(files, stage, env):
             changes.entries[ROOT / rel] = original.get(rel), value
     for rel in remaining:
         changes.entries[ROOT / rel] = original[rel], None
-    changes.apply()
+    return staged, changes
 
 
 def content(files, path):
@@ -155,24 +155,39 @@ def shell_config(changes, shell, activate):
         changes.add(path, ('file', mode, kept))
 
 
-def links(changes, config, groups):
-    for source in tree(ROOT / '.config'):
-        rel = source.relative_to(ROOT / '.config')
+def links(changes, config, groups, source_root):
+    for source in tree(source_root / '.config'):
+        rel = source.relative_to(source_root / '.config')
         dest = config / rel
         if rel.parts[0] not in groups:
-            if dest.is_symlink() and os.readlink(dest) == str(source):
-                changes.add(dest, None)
             continue
-        desired = ('link', 0, str(source))
+        desired = ('link', 0, str(ROOT / '.config' / rel))
         old = changes.files.state(dest)
         if old is not None and old != desired:
-            # Leave a recoverable copy of a displaced configuration.
             backup = dest.with_name(dest.name + '.backup.dotfiles')
             saved = changes.files.state(backup)
             if saved is not None and saved != old:
                 raise ValueError(f'Existing backup needs review: {backup}')
             changes.add(backup, old)
         changes.add(dest, desired)
+    # A legacy linker had no manifest. Recognize its exact destination/source
+    # pair, including links whose source disappeared during a fast-forward.
+    # Only visit folders supplied by the old or incoming repo revision.
+    directories = {p.name for base in (ROOT, source_root) for p in (base / '.config').iterdir()}
+    for name in sorted(directories):
+        directory = config / name
+        if directory.is_symlink() or not directory.is_dir():
+            continue
+        with changes.files.parent(directory / 'entry'):
+            pass
+        for dest in tree(directory):
+            if not dest.is_symlink():
+                continue
+            rel = dest.relative_to(config)
+            if os.readlink(dest) != str(ROOT / '.config' / rel):
+                continue
+            if name not in groups or not (source_root / '.config' / rel).is_file():
+                changes.add(dest, None)
     if 'hypr' in groups:
         stub = config / 'hypr/hyprland.lua'
         if changes.files.state(stub) is None:
@@ -203,7 +218,7 @@ def agent_links(changes, config):
             changes.add(dest, ('link', 0, str(source)))
 
 
-def stage_git_settings(changes, stage, env):
+def stage_git_settings(changes, stage, env, source):
     home = changes.files.home
     for name in ('.gitconfig', '.gitconfig.local'):
         state = changes.files.state(home / name)
@@ -211,16 +226,13 @@ def stage_git_settings(changes, stage, env):
             if state[0] != 'file':
                 raise ValueError(f'Review symlinked {name} before applying Git settings')
             write_stage(stage / name, state)
-    git_env = dict(env, HOME=str(stage), TMPDIR=str(stage), DOTFILES=str(ROOT),
+    git_env = dict(env, HOME=str(stage), TMPDIR=str(stage), DOTFILES=str(source),
                    DOTFILES_NONINTERACTIVE='1', XDG_CONFIG_HOME=str(stage / '.config'))
-    worker(['bash', str(ROOT / 'git/install.sh')], git_env, stage, stage)
+    worker(['bash', str(source / 'git/install.sh')], git_env, stage, stage)
     for path in stage.glob('.gitconfig*'):
         entry = stage_state(path)
         if entry[0] != 'file':
             raise ValueError('Expected staged Git settings to be a regular file')
-        # git/install.sh writes the include using its temporary HOME.
-        if path.name == '.gitconfig':
-            entry = ('file', entry[1], entry[2].replace(os.fsencode(stage / '.gitconfig.local'), b'~/.gitconfig.local'))
         changes.add(home / path.name, entry)
 
 
@@ -364,25 +376,26 @@ def main():
         files.state(config / 'dotfiles/machine.conf')
         def scratch():
             return Path(stack.enter_context(tempfile.TemporaryDirectory(dir=home)))
+        source = ROOT
+        changes = Changes(files)
         if command == 'update' and not preview:
-            fast_forward(files, scratch(), env)
-        raw = worker(['bash', str(ROOT / 'lib/install-home.sh'), *args], env, ROOT,
+            source, changes = fast_forward(files, scratch(), env)
+        raw = worker(['bash', str(source / 'lib/install-home.sh'), *args], env, source,
                      interactive=interactive)
         description, fields = raw.split(b'\0', 1)
         role, identity, shell, activate, _, reset, actions, groups, choices = fields[:-1].decode().split('\0')
         print(description.decode(), end='', flush=True)
         actions, groups = actions.split(), groups.split()
-        changes = Changes(files)
         configure(changes, config / 'dotfiles/machine.conf', role, identity, choices.split())
         shell_config(changes, shell, activate == '1')
-        links(changes, config, groups)
+        links(changes, config, groups, source)
         if 'agents' in actions:
             agent_links(changes, config)
         if 'localrc' in actions:
             path = home / '.localrc'
             data, mode = content(files, path)
             if files.state(path) is None:
-                data = (ROOT / '.localrc.example').read_bytes()
+                data = (source / '.localrc.example').read_bytes()
             changes.add(path, ('file', mode & 0o700, data))
         if reset == '1':
             changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
@@ -392,7 +405,7 @@ def main():
         if preview or (interactive and input('Apply this home setup? [y/N] ').strip().lower() not in ('y', 'yes')):
             return
         if 'git' in actions:
-            stage_git_settings(changes, scratch(), env)
+            stage_git_settings(changes, scratch(), env, source)
         if 'ssh_key' in actions:
             ssh_key(changes, scratch(), env)
         if 'private_hook' in actions:

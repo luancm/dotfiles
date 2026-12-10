@@ -1,4 +1,7 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 set -euo pipefail
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+case ${BASH_SOURCE[0]} in
+    */*) root=${BASH_SOURCE[0]%/*} ;;
+    *) root=. ;;
+esac
 exec /usr/bin/python3 -IB "$root/lib/home_setup.py" update "$@"

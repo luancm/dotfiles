@@ -2,7 +2,7 @@
 import ctypes
 import os
 import platform
-import shutil
+from pathlib import Path
 import subprocess
 
 
@@ -49,8 +49,13 @@ def socket_filter(online):
 def worker(command, env, cwd, stage=None, online=False, interactive=False):
     fd = None
     if platform.system() == 'Linux':
-        bwrap = shutil.which('bwrap')
-        if not bwrap:
+        bwrap = '/usr/bin/bwrap'
+        if not os.access(bwrap, os.X_OK):
+            # Disposable smoke namespaces mount the packaged binary read-only.
+            fixture = Path('/tools/bwrap')
+            if fixture.is_file() and os.statvfs(fixture).f_flag & os.ST_RDONLY:
+                bwrap = str(fixture)
+        if not os.access(bwrap, os.X_OK):
             raise ValueError('Home setup requires bubblewrap (bwrap)')
         fd = socket_filter(online)
         prefix = [bwrap, '--die-with-parent', '--unshare-all']

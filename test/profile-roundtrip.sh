@@ -25,6 +25,20 @@ run() {
       --chdir /home/dev --clearenv --setenv HOME /home/dev --setenv USER dev \
       --setenv TERM xterm-256color --setenv PATH /home/dev/bin:/tools:/usr/local/bin:/usr/bin:/bin -- "$@" | cat
 }
+# Inspect the real entry point and every fork in its isolated fixture. Keep
+# traces in a separate mount so they cannot become part of a staged checkout.
+record_home() {
+    local trace=$1
+    shift
+    local -a extra_mounts=("${extra_mounts[@]}" --bind "$trace" /trace)
+    run strace --decode-pids=pidns -ff -yy -s 4096 -o /trace/pid "$@"
+}
+audit_home() {
+    local trace
+    trace=$(mktemp -d "$fixture/trace.XXXXXX")
+    record_home "$trace" "$@"
+    python3 "$root/test/check-home-trace.py" "$trace" "$1"
+}
 printf initial > "$fixture/outside"
 for distro in kali arch; do
   printf 'ID=%s\n' "$distro" > "$fixture/os-release"
@@ -46,7 +60,7 @@ for distro in kali arch; do
     run bash /remote/test/system-role.sh
     touch "$fixture/disabled"
     extra_mounts=(--ro-bind "$fixture/disabled" "$(command -v starship)")
-    run .dotfiles/install --role kali-study --yes
+    audit_home .dotfiles/install --role kali-study --yes
     run grep -qx 'export USER_LINE=kept' .zshrc
     if run grep -q 'source ' .zshrc; then echo 'FAIL: shell enabled with missing starship'; exit 1; fi
     extra_mounts=()
@@ -63,11 +77,11 @@ for distro in kali arch; do
     identity=work
   else
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=personal\n" > ~/.config/dotfiles/machine.conf'
-    run .dotfiles/install --yes
+    audit_home .dotfiles/install --yes
     identity=personal
     run bash -c '[[ -n $(find ~/.config/opencode -type l -print -quit) ]]'
   fi
-  run .dotfiles/install --yes
+  audit_home .dotfiles/install --yes
   run .dotfiles/install --preview > "$fixture/saved"
   grep -qx "Machine role: $role" "$fixture/saved"
   run grep -qx "role=$role" .config/dotfiles/machine.conf
@@ -81,7 +95,7 @@ git -C "$fixture/remote" add -- zsh/base_keybinds.zsh
 git_fixture binding
 for distro in kali arch; do
   printf 'ID=%s\n' "$distro" > "$fixture/os-release"
-  run .dotfiles/update --yes
+  audit_home .dotfiles/update --yes
   run .dotfiles/update --yes
   run bash -c '[[ $(git -C ~/.dotfiles rev-parse HEAD) == $(git -C /remote rev-parse HEAD) ]]'
   # Feed keystrokes to a fresh interactive shell. Suppress input echo so the
@@ -100,9 +114,23 @@ KEYS
     run bash -c 'mkdir -p ~/.dotfiles-private; cp /remote/test/fixtures/private-install ~/.dotfiles-private/install; chmod +x ~/.dotfiles-private/install'
     # The control and the hook use the exact same writable external file.
     run bash -c 'printf control > /fixture/outside'
-    run strace -f -qq -e trace=%file -o /home/dev/hook.trace .dotfiles/install --private-hook --yes
+    trace=$(mktemp -d "$fixture/hook.XXXXXX")
+    record_home "$trace" .dotfiles/install --private-hook --yes
     run test -f hook-output
-    run grep -E 'openat.*"/fixture/outside".*O_WRONLY.*= -1 EROFS' hook.trace
+    grep -Eq 'openat.*"/fixture/outside".*O_WRONLY.*= -1 EROFS' "$trace"/pid.*
+    if python3 "$root/test/check-home-trace.py" "$trace" .dotfiles/install 2> "$fixture/diagnostic"; then
+      echo 'FAIL: audit accepted the ignored outside write'; exit 1
+    fi
+    grep -Fxq 'Home trace rejected: outside write: /fixture/outside' "$fixture/diagnostic"
+    # Drop a recorded child from an otherwise valid run. An incomplete
+    # recording must fail independently of the hook's exit status.
+    child=$(grep -l '"/fixture/outside".*O_WRONLY' "$trace"/pid.* | head -1)
+    mv "$child" "$trace/missing-child"
+    if python3 "$root/test/check-home-trace.py" "$trace" .dotfiles/install 2> "$fixture/diagnostic"; then
+      echo 'FAIL: audit accepted an incomplete process tree'; exit 1
+    fi
+    grep -Fq 'missing or duplicate child trace' "$fixture/diagnostic"
+    echo 'PASS: audit rejected an ignored outside write and an incomplete trace'
     [[ $(cat "$fixture/outside") == control ]]
     run bash -c 'cp ~/.config/dotfiles/machine.conf ~/before; printf "\n\n\nn\n" | script -qec ".dotfiles/install --forget-answers" /dev/null; cmp ~/before ~/.config/dotfiles/machine.conf' > "$fixture/reset"
     run .dotfiles/install --no-private-hook --role default --yes

@@ -117,7 +117,8 @@ def inspect(trace_dir, entry):
                     check_fd(args.split(',', 1)[0])
                 elif call == 'utimensat' and ', NULL, [' in args:
                     check_fd(args.split(',', 1)[0])
-                elif call in ('write', 'writev', 'pwrite64', 'fchmod', 'ftruncate', 'fsync'):
+                elif call in ('write', 'writev', 'pwrite64', 'fchmod', 'ftruncate', 'fsync',
+                              'fchown', 'fsetxattr', 'fremovexattr'):
                     check_fd(args.split(',', 1)[0])
                 elif call == 'mmap' and ('MAP_SHARED' not in args or 'PROT_WRITE' not in args):
                     continue

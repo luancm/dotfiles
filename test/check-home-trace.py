@@ -42,14 +42,16 @@ def pathname(raw, base):
 
 
 def check_path(path):
-    if path == HOME or path.startswith(HOME + '/') or path in ('/dev/null', '/dev/tty'):
+    if path == HOME or path.startswith(HOME + '/'):
         return
     raise ValueError('outside write: ' + path)
 
 
 def check_fd(raw):
     name = descriptor(raw)
-    if name.startswith(('pipe:[', 'anon_inode:[eventfd]', '/memfd:home-worker', '/dev/null<char ')):
+    if name in ('/dev/null<char 1:3>', '/dev/tty<char 5:0>', '/memfd:home-worker'):
+        return
+    if name.startswith(('pipe:[', 'anon_inode:[eventfd]')):
         return
     check_path(name)
 
@@ -103,14 +105,20 @@ def inspect(trace_dir, entry):
                     index = int(call == 'openat')
                     if not re.search(r'O_(WRONLY|RDWR|CREAT|TRUNC|TMPFILE)', fields[index + 1]):
                         continue
-                    check_path(pathname(fields[index], descriptor(fields[0]) if index else cwd))
+                    target = pathname(fields[index], descriptor(fields[0]) if index else cwd)
+                    if target not in ('/dev/null', '/dev/tty'):
+                        check_path(target)
+                    if result.startswith(('-1 EROFS', '-1 EACCES', '-1 EPERM')):
+                        raise ValueError(f'write access denied at {target}')
                     if ok:
                         check_fd(result)
                 elif call in PATH_ARGS:
                     fields = [x.strip() for x in FIELD.findall(args)]
                     for index in PATH_ARGS[call]:
-                        base = descriptor(fields[index - 1]) if call.endswith('at') else cwd
+                        base = descriptor(fields[index - 1]) if call.endswith('at') and call != 'creat' else cwd
                         check_path(pathname(fields[index], base))
+                    if call == 'creat' and ok:
+                        check_fd(result)
                 elif call == 'copy_file_range':
                     check_fd(args.split(', ')[2])
                 elif call == 'ioctl' and re.match(r'[^,]+, (?:BTRFS_IOC_CLONE or )?FICLONE,', args):

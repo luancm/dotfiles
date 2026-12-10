@@ -71,6 +71,8 @@ def fast_forward(files, stage, env):
     for path in tree(ROOT):
         rel = path.relative_to(ROOT)
         entry = files.state(path)
+        if rel.parts[0] == '.git' and entry[0] == 'link':
+            raise ValueError(f'Refusing redirected Git metadata: {rel}')
         original[rel] = entry
         write_stage(staged / rel, entry)
     # Copy empty directories too (a packed repository may have empty refs).

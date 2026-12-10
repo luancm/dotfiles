@@ -103,6 +103,11 @@ identity controls integrations. Existing machines without a saved role use
 Starship prompt after Kali’s own shell setup. Its package selection is Zsh
 and Starship. Its config selection leaves the desktop in place.
 
+Keep managed folders inside your account home until `./install` or `./update`
+finishes. For example, wait for the command to exit before moving `~/.config`
+to another location. A container that deliberately shares your home will see
+updates to those files.
+
 The preview lists missing tools and managed paths, including repo-owned links
 that a narrower role will remove. A missing shell prerequisite defers shell
 activation. After installing it, run home setup again. Home setup preserves

@@ -109,6 +109,17 @@ KEYS
     run test -L .config/nvim/init.lua
     run bash -c 'mkdir -p ~/.config/ghostty; echo mine > ~/.config/ghostty/user-owned; .dotfiles/install --role kali-study --yes; test ! -L ~/.config/nvim/init.lua && grep -qx mine ~/.config/ghostty/user-owned'
   fi
+  # Git metadata belongs to the standalone clone. Even a readable external
+  # metadata file must be identified before Git starts a fetch.
+  run bash -c 'mv ~/.dotfiles/.git/config ~/.dotfiles/.git/config.saved; ln -s /remote/.git/config ~/.dotfiles/.git/config'
+  if run bash -c '.dotfiles/update --yes 2>&1' > "$fixture/git-output" 2>&1; then
+    echo 'FAIL: update accepted redirected Git metadata'; exit 1
+  fi
+  grep -Fq 'Refusing redirected Git metadata: .git/config' "$fixture/git-output" || {
+    cat "$fixture/git-output" >&2
+    echo 'FAIL: update passed redirected metadata to Git'; exit 1
+  }
+  run bash -c 'unlink ~/.dotfiles/.git/config; mv ~/.dotfiles/.git/config.saved ~/.dotfiles/.git/config'
   # Both checks go through the public entry point and preserve the destination.
   before=$(cat "$fixture/home/$distro/.config/dotfiles/machine.conf")
   ln "$fixture/home/$distro/.zshrc" "$fixture/shared-zshrc"

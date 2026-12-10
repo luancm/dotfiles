@@ -9,7 +9,7 @@ git_output=${DOTFILES_GIT_STAGE:-$HOME}
 setup_git() {
 	# `git config --get` returns 1 when the key is missing; tolerate that under set -e.
 	if [[ "$(git config --global --get dotfiles.managed || true)" = "true" ]]; then
-		log_success "Git: Already managed by dotfiles"
+		log_success "Git: Keeping existing author settings"
 		return 0
 	fi
 
@@ -17,9 +17,9 @@ setup_git() {
 	if [[ -f $git_output/.gitconfig ]]; then
 		local backup
 		backup="$git_output/.gitconfig.backup.$(date +%Y%m%d%H%M%S)"
-		log_info 'Git: You already have a .gitconfig. Making a backup...'
+		log_info 'Git: Backing up existing ~/.gitconfig'
 		cp -p "$git_output/.gitconfig" "$backup"
-		log_success "Git: Backed up ~/.gitconfig to $backup"
+		log_success "Git: Staged backup ~/${backup##*/}"
 	fi
 
 	local name email

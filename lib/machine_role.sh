@@ -71,9 +71,9 @@ preview_machine_role() {
     printf 'Machine role: %s\nIntegration identity: %s\n' "$role" "$identity"
     printf 'Shell config: %s\ntmux startup: %s\n' "$role_shell" "$role_tmux"
     printf 'Config directories: %s\n' "${role_configs[*]:-none}"
-    printf 'Home actions: %s\n' "${role_home_actions[*]:-none}"
-    printf 'System packages: %s\nSystem actions: %s\n' "${role_packages[*]}" "${role_recipes[*]:-none}"
+    if [[ ${3:-system} == home ]]; then printf 'Available separately with ./setup-system:\n'; fi
+    printf 'System packages: %s\nSystem actions: %s\n' "${role_packages[*]}" "${role_recipes[*]:-none}" | fold -s -w 76
     for tool in "${role_required[@]}"; do
-        has_role_tool "$tool" || printf 'Missing %s (use ./setup-system)\n' "$tool"
+        has_role_tool "$tool" || printf 'Shell setup needs %s. Install it with ./setup-system.\n' "$tool"
     done
 }

@@ -107,7 +107,9 @@ for distro in kali arch; do
     fi
     run .dotfiles/install --preview --role kali-study > "$fixture/preview"
     grep -qx 'System packages: zsh starship' "$fixture/preview"
-    run bash -c 'printf "kali-study\nwork\n\nn\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/menu"
+    run bash -c 'printf "kali-study\nwork\ny\n\n\n\nn\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/menu"
+    grep -Fq 'Create an SSH key pair at ~/.ssh/id_ed25519 if missing? [y/N]' "$fixture/menu"
+    grep -Fq 'Run install/update scripts from your private dotfiles checkout? [y/N]' "$fixture/menu"
     grep -q 'tmux startup: manual' "$fixture/menu"
     run bash -c '! grep -q ^role= ~/.config/dotfiles/machine.conf'
     run bash -c 'printf "kali-study\nwork\n\ny\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/applied"

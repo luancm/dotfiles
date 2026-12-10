@@ -119,7 +119,14 @@ table and stops if another mount exposes home files at a path outside the home.
 The preview lists missing tools and managed paths, including repo-owned links
 that a narrower role will remove. A missing shell prerequisite defers shell
 activation. After installing it, run home setup again. Home setup preserves
-other lines in `~/.zshrc`. SSH key creation and private hooks are opt-in.
+other lines in `~/.zshrc`.
+
+Press Enter to keep the capitalized choice at a prompt. On an existing work
+Mac, the Git option reapplies global aliases and defaults and keeps your
+configured author name and email. The SSH option creates `~/.ssh/id_ed25519`
+and its public key only when both are missing. The private script option runs
+your private checkout’s executable `install` or `update` script. SSH key
+creation and private scripts are off unless you select them.
 
 ```shell
 ./install --preview                   # show the current selection

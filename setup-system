@@ -12,7 +12,7 @@ preview=0
 mode=
 while (( $# )); do
     case "$1" in
-        --role) (( $# >= 2 )) || exit 1; role=$2; shift ;;
+        --role) (( $# >= 2 )) || { echo '--role requires a value' >&2; exit 1; }; role=$2; shift ;;
         --preview) preview=1 ;;
         install|update) mode=$1 ;;
         -h|--help) echo 'Usage: ./setup-system [install|update] [--role ROLE] [--preview]'; exit 0 ;;
@@ -45,7 +45,8 @@ if [[ $PKG_MANAGER == pacman || $PKG_MANAGER == yay ]] && linux_distribution_is 
     arch_packages=true
 fi
 describe_arch_upgrade() {
-    echo 'sudo pacman -Syu upgrades all installed repository packages, including an unselected kernel if one is due.'
+    echo 'sudo pacman -Syu upgrades all installed repository packages.'
+    echo 'That includes kernel updates even if you selected only one tool.'
 }
 
 if (( preview )); then
@@ -69,8 +70,8 @@ if [[ -z $mode ]]; then mode=$(prompt_choice 'System setup' Install Update Cance
 load_machine_role "$role" "$identity" "$mode"
 # Select by the same names that appeared in the preview; an empty selection cancels.
 actions=("${role_packages[@]}" "${role_recipes[@]}")
-printf 'Available: %s\n' "${actions[*]}"
-printf 'Choose actions for %s (space-separated names, "all", or Enter to cancel)\n' "$mode"
+printf 'Available: %s\n' "${actions[*]}" | fold -s -w 76
+printf 'Type names separated by spaces, or "all". Press Enter to cancel.\n'
 IFS= read -r selection || exit 1
 [[ -n $selection ]] || exit 0
 if [[ $selection != all ]]; then
@@ -82,11 +83,11 @@ if [[ $selection != all ]]; then
     done
     actions=("${requested[@]}")
 fi
-printf 'Selected for %s: %s\n' "$mode" "${actions[*]}"
+printf 'Selected for %s: %s\n' "$mode" "${actions[*]}" | fold -s -w 76
 describe_starship_update "${actions[@]}"
 if $arch_packages && [[ $mode == update ]]; then
     describe_arch_upgrade
-    prompt_confirmation 'Continue to full system upgrade confirmation?' n || exit 0
+    prompt_confirmation 'Continue with a full Arch upgrade?' n || exit 0
     prompt_confirmation 'Run sudo pacman -Syu for the entire Arch system?' n || exit 0
     exec sudo pacman -Syu
 fi

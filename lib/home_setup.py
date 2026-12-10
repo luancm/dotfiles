@@ -373,7 +373,9 @@ def optional_hook(changes, stage, command, env, public, private):
     if not os.access(script, os.X_OK):
         script = private.source / 'install'
     if not os.access(script, os.X_OK):
-        print('Private hook is unavailable; skipping.')
+        print(f'Skipping private setup: no executable {command} script' +
+              (' or install fallback' if command == 'update' else '') +
+              f' in {private.path}.')
         return
     work = stage / 'home'
     work.mkdir()
@@ -437,7 +439,7 @@ def ssh_key(changes, stage, env):
     if changes.files.state(key) and changes.files.state(public):
         return
     if changes.files.state(key) or changes.files.state(public):
-        raise ValueError('Existing SSH key pair is incomplete; review it before generating a key')
+        raise ValueError('Check ~/.ssh/id_ed25519 and its .pub file. One is missing. Both were left untouched.')
     if not sys.stdin.isatty():
         raise ValueError('SSH key generation needs a terminal for the passphrase')
     child = dict(env, HOME=str(stage), TMPDIR=str(stage))
@@ -496,7 +498,11 @@ def main():
     command, *args = sys.argv[1:]
     preview = '--preview' in args or any(a in ('--help', '-h') for a in args)
     if '--help' in args or '-h' in args:
-        print(f'Usage: ./{command} [--preview] [--role ROLE] [--identity work|personal] [--forget-answers] [--yes]')
+        print(f'Usage: ./{command} [--preview] [--forget-answers] [--yes]')
+        if command == 'install':
+            print('  [--role default|kali-study] [--identity work|personal]')
+            print('  [--private-hook | --no-private-hook] [--ssh-key | --no-ssh-key]')
+        print('--preview shows the current choices and home changes without applying them.')
         return
     if Path(os.environ['HOME']) != home:
         raise ValueError('HOME must be the invoking account home')
@@ -545,9 +551,7 @@ def main():
         if plan.reset == '1':
             changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
         changes.report()
-        if 'git' in actions:
-            print('Apply managed Git settings', flush=True)
-        if preview or (interactive and input('Apply this home setup? [y/N] ').strip().lower() not in ('y', 'yes')):
+        if preview or (interactive and input('Save these choices and apply home changes? [y/N] ').strip().lower() not in ('y', 'yes')):
             return
         if 'git' in actions:
             stage_git_settings(changes, scratch(), env, source, interactive)

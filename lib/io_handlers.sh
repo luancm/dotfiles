@@ -93,7 +93,7 @@ prompt_confirmation() {
         case $answer in
             Y|y|Yes|yes) return 0;;
             N|n|No|no) return 1;;
-            *) log_warn "Please answer yes or no.";;
+            *) log_warn "Enter y or n, or press Enter for the default." >&2;;
         esac
     done
 }

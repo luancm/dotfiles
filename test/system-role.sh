@@ -24,11 +24,11 @@ STUB
 chmod +x "$fixture/bin/sudo" "$fixture/bin/apt-cache"
 export PATH="$fixture/bin:$PATH"
 "$root/setup-system" update --role default --preview > "$fixture/out"
-grep -Eq '^System packages: .* starship( |$)' "$fixture/out"
+grep -Eq '(^| )starship( |$)' "$fixture/out"
 grep -Fxq 'System actions: none' "$fixture/out"
 XDG_CURRENT_DESKTOP=Hyprland "$root/setup-system" install --role default --preview > "$fixture/out"
-grep -Eq '^System actions: .*atuin-import' "$fixture/out"
-if grep -Eq '^System actions: .*(session_management|wayle)' "$fixture/out"; then exit 1; fi
+grep -Eq '(^| )atuin-import( |$)' "$fixture/out"
+if sed -n '/^System actions:/,$p' "$fixture/out" | grep -Eq '(^| )(session_management|wayle)( |$)'; then exit 1; fi
 system_menu() { script -qec "bash '$root/setup-system'" /dev/null > "$fixture/out"; }
 printf 'Install\nzsh\nn\n' | system_menu
 [[ ! -e $CALLS ]]

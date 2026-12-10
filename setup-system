@@ -30,11 +30,16 @@ describe_arch_upgrade() {
 }
 
 if (( preview )); then
-    preview_machine_role "$role" "$identity"
-    if $arch_packages && [[ $mode != install ]]; then describe_arch_upgrade; fi
+    modes=("${mode:-install}")
+    if [[ -z $mode ]]; then modes+=(update); fi
+    for mode in "${modes[@]}"; do
+        printf 'System %s preview\n' "$mode"
+        load_machine_role "$role" "$identity" "$mode"
+        preview_machine_role "$role" "$identity"
+        if $arch_packages && [[ $mode == update ]]; then describe_arch_upgrade; fi
+    done
     exit 0
 fi
-load_machine_role "$role" "$identity"
 if dotfiles_noninteractive; then
     echo 'Use --preview in unattended runs. System changes need an interactive selection.' >&2
     exit 1
@@ -42,10 +47,7 @@ fi
 if [[ -z $mode ]]; then mode=$(prompt_choice 'System setup' Install Update Cancel); fi
 [[ $mode != cancel ]] || exit 0
 source "$DOTFILES/lib/download.sh"
-if [[ $mode == update ]]; then
-    role_recipes=()
-    if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile); fi
-fi
+load_machine_role "$role" "$identity" "$mode"
 # Select by the same names that appeared in the preview; an empty selection cancels.
 actions=("${role_packages[@]}" "${role_recipes[@]}")
 printf 'Available: %s\n' "${actions[*]}"
@@ -107,6 +109,7 @@ for action in "${actions[@]}"; do
                     done
                 fi ;;
             zsh-login) bash "$DOTFILES/zsh/install.sh" ;;
+            atuin-import) (source "$DOTFILES/lib/dependencies/atuin.sh") ;;
             tmux-plugins) (source "$DOTFILES/lib/dependencies/tmux.sh") ;;
             *) (source "$DOTFILES/lib/dependencies/$action.sh") ;;
         esac

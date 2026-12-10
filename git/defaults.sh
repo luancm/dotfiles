@@ -3,6 +3,7 @@ set -euo pipefail
 
 if [[ -z "${DOTFILES:-}" ]]; then echo 'Dotfiles were not installed, to install run `bash ~/.dotfiles/install`'; exit 1; fi
 source "$DOTFILES/lib/io_handlers.sh"
+source "$DOTFILES/git/global-setting.sh"
 
 # Pulling: rebase instead of merge to avoid noisy "Merge branch ..." commits.
 git config --global pull.rebase true
@@ -74,13 +75,7 @@ if [[ -f "$HOME/.config/git/allowed_signers" ]]; then
   # shellcheck disable=SC2088 # git expands ~ itself
   git config --global gpg.ssh.allowedSignersFile '~/.config/git/allowed_signers'
 fi
-# Read the config outside any repository, so includeIf sections do not match.
-outside_repo="$(mktemp -d)"
-global_signing_key() {
-  (cd "$outside_repo" && GIT_CEILING_DIRECTORIES="$outside_repo" \
-    git config --global --includes --get "$1") > /dev/null
-}
-if global_signing_key user.signingkey || global_signing_key gpg.ssh.defaultKeyCommand; then
+if has_global_git_setting user.signingkey || has_global_git_setting gpg.ssh.defaultKeyCommand; then
   git config --global commit.gpgsign true
   git config --global tag.gpgsign true
 else
@@ -88,6 +83,3 @@ else
   git config --global --unset-all tag.gpgsign || true
   log_info 'Git: SSH signing is off. Set user.signingkey in ~/.gitconfig.local to turn it on.'
 fi
-rmdir "$outside_repo"
-unset outside_repo
-unset -f global_signing_key

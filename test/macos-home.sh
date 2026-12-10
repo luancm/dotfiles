@@ -6,6 +6,7 @@ set -euo pipefail
 remote=$HOME/fixture-remote
 mkdir "$remote"
 tar -xf "$1" -C "$remote"
+printf 'before\n' > "$remote/.config/nvim/fixture-setting"
 git -C "$remote" init -q
 git -C "$remote" config user.name Fixture
 git -C "$remote" config user.email fixture@example.invalid
@@ -30,12 +31,17 @@ grep -Fx 'profile=work' "$HOME/.config/dotfiles/machine.conf"
 grep -Fx 'export FIXTURE_LOCAL=kept' "$HOME/.zshrc"
 [[ -L $HOME/.config/nvim/init.lua ]]
 printf '\n# fixture update\n' >> "$remote/zsh/base_keybinds.zsh"
-git -C "$remote" add -- zsh/base_keybinds.zsh
+git -C "$remote" rm -q -- .config/nvim/fixture-setting
+mkdir "$remote/.config/nvim/fixture-setting"
+printf 'after\n' > "$remote/.config/nvim/fixture-setting/value"
+git -C "$remote" add -- zsh/base_keybinds.zsh .config/nvim/fixture-setting/value
 git -C "$remote" commit -qm 'Fixture binding update'
 ./update --yes
 ./update --yes
 [[ $(git rev-parse HEAD) == "$(git -C "$remote" rev-parse HEAD)" ]]
 grep -Fx '# fixture update' zsh/base_keybinds.zsh
+[[ -L $HOME/.config/nvim/fixture-setting/value ]]
+grep -Fx after "$HOME/.config/nvim/fixture-setting/value"
 [[ $(git config --global commit.gpgsign) == true && $(git config --global tag.gpgsign) == true ]]
 [[ -L $HOME/.localrc && $(stat -f %Lp "$HOME/settings") == 600 && $(stat -f %Lp "$HOME/.localrc.backup") == 600 ]]
 

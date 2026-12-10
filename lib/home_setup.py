@@ -9,15 +9,43 @@ import stat
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
-from home_files import Changes, HomeFiles
+from home_files import Changes, HomeFiles, NEW_DIRECTORY
 from home_worker import worker
 
 
-def tree(root):
-    """Enumerate leaves, treating directory symlinks as links."""
+class HomePlan(NamedTuple):
+    description: str
+    role: str
+    identity: str
+    shell: str
+    activate: str
+    preview: str
+    reset: str
+    actions: str
+    groups: str
+    choices: str
+
+
+def read_home_plan(raw, preview, reset):
+    # lib/install-home.sh can be from a newer fast-forward. Check its v1
+    # response before interpreting any choices or publishing the revision.
+    fields = raw.decode().split('\0')
+    if fields.pop() or len(fields) != len(HomePlan._fields):
+        raise ValueError('Incompatible home plan: expected the NUL-terminated v1 record')
+    plan = HomePlan(*fields)
+    if plan.identity not in ('work', 'personal', 'unknown') or plan.activate not in ('0', '1'):
+        raise ValueError('Incompatible home plan: invalid identity or shell activation')
+    if plan.preview != str(int(preview)) or plan.reset != str(int(reset)):
+        raise ValueError('Incompatible home plan: preview or reset differs from the request')
+    return plan
+
+
+def tree(root, directories=False):
+    """Walk in parent-first order, treating directory symlinks as leaves."""
     if not root.is_dir():
         return
     def fail(error):
@@ -28,6 +56,8 @@ def tree(root):
             if path.is_symlink():
                 dirs.remove(name)
                 yield path
+            elif directories:
+                yield path
         for name in sorted(names):
             yield Path(directory, name)
 
@@ -35,15 +65,19 @@ def tree(root):
 def write_stage(path, entry):
     path.parent.mkdir(parents=True, exist_ok=True)
     kind, mode, data = entry
-    if kind == 'link':
+    if kind == 'dir':
+        path.mkdir()
+    elif kind == 'link':
         path.symlink_to(data)
     else:
         path.write_bytes(data)
         path.chmod(mode)
 
 
-def stage_state(path):
+def stage_state(path, directories=False):
     info = path.lstat()
+    if directories and stat.S_ISDIR(info.st_mode):
+        return NEW_DIRECTORY
     if stat.S_ISLNK(info.st_mode):
         return ('link', 0, os.readlink(path))
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -68,25 +102,21 @@ def fast_forward(files, stage, env):
     staged = stage / 'checkout'
     staged.mkdir()
     original = {}
-    for path in tree(ROOT):
+    for path in tree(ROOT, directories=True):
         rel = path.relative_to(ROOT)
-        entry = files.state(path)
+        entry = files.state(path, directories=True)
         if rel.parts[0] == '.git' and entry[0] == 'link':
             raise ValueError(f'Refusing redirected Git metadata: {rel}')
         original[rel] = entry
         write_stage(staged / rel, entry)
-    # Copy empty directories too (a packed repository may have empty refs).
-    for path, dirs, _ in os.walk(ROOT):
-        for name in dirs:
-            source = Path(path, name)
-            if not source.is_symlink():
-                (staged / source.relative_to(ROOT)).mkdir(exist_ok=True, parents=True)
     git_env = dict(env, HOME=str(stage), TMPDIR=str(stage), GIT_CONFIG_GLOBAL='/dev/null')
     git = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
            '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'protocol.allow=never',
            '-c', 'protocol.file.allow=always', '-c', 'protocol.https.allow=always',
            '-c', 'protocol.ssh.allow=always', '-c', 'fetch.writeCommitGraph=false',
            '-C', str(staged)]
+    index = worker(git + ['ls-files', '--cached', '-z'], git_env, staged, stage)
+    tracked = {Path(os.fsdecode(name)) for name in index.split(b'\0') if name}
     worker(git + ['pull', '--no-rebase', '--ff-only'], git_env, staged, stage, online=True)
     changes = Changes(files)
     remaining = set(original)
@@ -94,14 +124,21 @@ def fast_forward(files, stage, env):
     def order(path):
         rel = path.relative_to(staged)
         return (rel.parts[:2] == ('.git', 'refs') or str(rel) == '.git/HEAD', str(rel))
-    for path in sorted(tree(staged), key=order):
+    for path in sorted(tree(staged, directories=True), key=order):
         rel = path.relative_to(staged)
         remaining.discard(rel)
-        value = stage_state(path)
-        if value != original.get(rel):
-            changes.entries[ROOT / rel] = original.get(rel), value
+        value = stage_state(path, directories=True)
+        old = original.get(rel)
+        if old and old[0] == value[0] == 'dir':
+            continue
+        if value != old:
+            changes.entries[ROOT / rel] = old, value
     for rel in remaining:
         changes.entries[ROOT / rel] = original[rel], None
+    for path, (old, _) in changes.entries.items():
+        rel = path.relative_to(ROOT)
+        if old and old[0] != 'dir' and rel.parts[0] != '.git' and rel not in tracked:
+            raise ValueError(f'Update would overwrite an untracked checkout file: {rel}')
     return staged, changes
 
 
@@ -186,16 +223,14 @@ def shell_config(changes, shell, activate):
 
 
 def links(changes, config, groups, source_root):
+    desired = {}
     for source in tree(source_root / '.config'):
         rel = source.relative_to(source_root / '.config')
-        dest = config / rel
         if rel.parts[0] not in groups or '.backup' in source.name:
             continue
-        desired = ('link', 0, str(ROOT / '.config' / rel))
-        old = changes.files.state(dest)
-        if old is not None and old != desired:
-            changes.backup(dest, old)
-        changes.add(dest, desired)
+        desired[config / rel] = ('link', 0, str(ROOT / '.config' / rel))
+    parents = {parent for dest in desired for parent in dest.parents}
+    obsolete_dirs = set()
     # A legacy linker had no manifest. Recognize its exact destination/source
     # pair, including links whose source disappeared during a fast-forward.
     # Only visit folders supplied by the old or incoming repo revision.
@@ -207,13 +242,30 @@ def links(changes, config, groups, source_root):
         with changes.files.parent(directory / 'entry'):
             pass
         for dest in tree(directory):
-            if not dest.is_symlink():
+            if not dest.is_symlink() or dest in desired:
                 continue
             rel = dest.relative_to(config)
             if os.readlink(dest) != str(ROOT / '.config' / rel):
                 continue
-            if name not in groups or not (source_root / '.config' / rel).is_file():
-                changes.add(dest, None)
+            changes.add(dest, NEW_DIRECTORY if dest in parents else None)
+            # Only prune a directory when an incoming leaf needs its place
+            # and it held a repo-owned link. Apply checks for local siblings.
+            branch = []
+            for parent in dest.parents:
+                branch.append(parent)
+                if parent in desired:
+                    obsolete_dirs.update(branch)
+                    break
+                if parent == directory:
+                    break
+    for path in obsolete_dirs - desired.keys():
+        changes.add(path, None, directories=True)
+    for dest, value in desired.items():
+        collapsing = dest in obsolete_dirs
+        old = changes.before(dest, directories=collapsing)
+        if old is not None and old != value and not collapsing:
+            changes.backup(dest, old)
+        changes.add(dest, value, directories=collapsing)
     if 'hypr' in groups:
         stub = config / 'hypr/hyprland.lua'
         old = changes.files.state(stub)
@@ -358,6 +410,7 @@ def check_output_descriptors(home):
             if path.is_absolute() and path.is_relative_to(home) and path.exists():
                 files = HomeFiles(home)
                 try:
+                    files.check_home_mount()
                     with files.parent(path) as (parent, leaf):
                         allowed = os.path.samestat(info, os.stat(leaf, dir_fd=parent, follow_symlinks=False))
                         files.check_fd(fd)
@@ -398,11 +451,13 @@ def main():
     files = HomeFiles(home)
     env = environment(home)
     env['DOTFILES_COMMAND'] = command
+    env['DOTFILES_HOME_PLAN_VERSION'] = '1'
     interactive = (sys.stdin.isatty() and not preview and command == 'install'
                    and not any(a in ('--yes', '-y') for a in args)
                    and not any(env.get(k) == '1' for k in ('DOTFILES_YES', 'DOTFILES_NONINTERACTIVE')))
     with contextlib.ExitStack() as stack:
         stack.callback(os.close, files.fd)
+        files.check_home_mount()
         fcntl.flock(files.fd, fcntl.LOCK_EX)
         # Inspect the checkout and config parents against the account's mount.
         with files.parent(ROOT / 'install'):
@@ -416,18 +471,17 @@ def main():
             source, changes = fast_forward(files, scratch(), env)
         raw = worker(['bash', str(source / 'lib/install-home.sh'), *args], env, source,
                      interactive=interactive)
-        description, fields = raw.split(b'\0', 1)
-        role, identity, shell, activate, _, reset, actions, groups, choices = fields[:-1].decode().split('\0')
-        print(description.decode(), end='', flush=True)
-        actions, groups = actions.split(), groups.split()
-        configure(changes, config / 'dotfiles/machine.conf', role, identity, choices.split())
-        shell_config(changes, shell, activate == '1')
-        links(changes, config, groups, source)
+        plan = read_home_plan(raw, preview, '--forget-answers' in args)
+        print(plan.description, end='', flush=True)
+        actions = plan.actions.split()
+        configure(changes, config / 'dotfiles/machine.conf', plan.role, plan.identity, plan.choices.split())
+        shell_config(changes, plan.shell, plan.activate == '1')
+        links(changes, config, plan.groups.split(), source)
         if 'agents' in actions:
             agent_links(changes, config)
         if 'localrc' in actions:
             secure_localrc(changes, source)
-        if reset == '1':
+        if plan.reset == '1':
             changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
         changes.report()
         if 'git' in actions:

@@ -13,6 +13,11 @@ git -C "$fixture/remote" add --pathspec-from-file="$fixture/paths" --pathspec-fi
 git_fixture() {
   git -C "$fixture/remote" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "$1"
 }
+settings=.config/nvim
+mkdir -p "$fixture/remote/$settings/compact/sub"
+echo old > "$fixture/remote/$settings/compact/sub/value"
+echo old > "$fixture/remote/$settings/expand"
+git -C "$fixture/remote" add -- "$settings/compact/sub/value" "$settings/expand"
 git_fixture baseline
 printf 'dev:x:%s:%s:Fixture:/home/dev:/bin/bash\n' "$(id -u)" "$(id -g)" > "$fixture/passwd"
 extra_mounts=()
@@ -44,6 +49,22 @@ for distro in kali arch; do
   printf 'ID=%s\n' "$distro" > "$fixture/os-release"
   mkdir -p "$fixture/home/$distro"
   run git clone -q --no-local /remote /home/dev/.dotfiles
+  if [[ $distro == kali ]]; then
+    # Each read-only mount exposes a different part of the account home
+    # under another name in the invoking process's mount namespace.
+    for shared in "$fixture/home/kali" "$fixture/home" "$fixture/home/kali/.dotfiles/zsh"; do
+      extra_mounts=(--ro-bind "$shared" '/fixture/second view')
+      for command in install update; do
+        if run bash -c 'exec ".dotfiles/$1" --preview 2>&1' _ "$command" > "$fixture/mount-log"; then
+          echo "FAIL: $command accepted an external mount alias of the home"; exit 1
+        fi
+        grep -Fq 'Home files are also mounted at /fixture/second view' "$fixture/mount-log" || {
+          cat "$fixture/mount-log" >&2; exit 1
+        }
+      done
+    done
+    extra_mounts=()
+  fi
   if [[ $distro == kali && -n ${KALI_ZSHRC:-} ]]; then
     cp -- "$KALI_ZSHRC" "$fixture/home/kali/.zshrc"
   fi
@@ -101,20 +122,55 @@ for distro in kali arch; do
   fi
 done
 printf "\nbindkey '^Xq' backward-word\n" >> "$fixture/remote/zsh/base_keybinds.zsh"
-git -C "$fixture/remote" add -- zsh/base_keybinds.zsh
+git -C "$fixture/remote" rm -q -- "$settings/expand" "$settings/compact/sub/value"
+mkdir -p "$fixture/remote/$settings/expand/sub"
+echo expanded > "$fixture/remote/$settings/expand/sub/value"
+echo compacted > "$fixture/remote/$settings/compact"
+git -C "$fixture/remote" add -- zsh/base_keybinds.zsh "$settings/expand/sub/value" "$settings/compact"
 git_fixture binding
 for distro in kali arch; do
   printf 'ID=%s\n' "$distro" > "$fixture/os-release"
+  before=$(run git -C .dotfiles rev-parse HEAD)
+  if [[ $distro == arch ]]; then
+    run bash -c 'echo mine > .config/nvim/compact/local'
+    if run .dotfiles/update --yes; then echo 'FAIL: replaced a config directory containing a user file'; exit 1; fi
+    run grep -Fxq mine .config/nvim/compact/local
+    run grep -Fxq old .config/nvim/compact/sub/value
+    [[ $(run git -C .dotfiles rev-parse HEAD) == "$before" ]]
+    run mv .config/nvim/compact/local saved-local
+  else
+    run bash -c 'echo mine > .dotfiles/.config/nvim/compact/local; echo /.config/nvim/compact/local >> .dotfiles/.git/info/exclude'
+    if run .dotfiles/update --yes; then echo 'FAIL: discarded an ignored checkout file'; exit 1; fi
+    run grep -Fxq mine .dotfiles/.config/nvim/compact/local
+    run mv .dotfiles/.config/nvim/compact/local saved-local
+    # Fail a tracked file replacement after the old directories have been
+    # removed. A retry must see the original tree and fast-forward cleanly.
+    run chmod u-w .dotfiles/zsh
+    if run .dotfiles/update --yes; then echo 'FAIL: update succeeded in a read-only directory'; exit 1; fi
+    run chmod u+w .dotfiles/zsh
+    [[ $(run git -C .dotfiles rev-parse HEAD) == "$before" ]]
+    run grep -Fxq old ".dotfiles/$settings/expand"
+    run grep -Fxq old ".dotfiles/$settings/compact/sub/value"
+    run git -C .dotfiles diff --quiet "$before"
+  fi
   audit_home .dotfiles/update --yes
   run .dotfiles/update --yes
   run bash -c '[[ $(git -C ~/.dotfiles rev-parse HEAD) == $(git -C /remote rev-parse HEAD) ]]'
+  run grep -Fxq expanded ".dotfiles/$settings/expand/sub/value"
+  run grep -Fxq compacted ".dotfiles/$settings/compact"
+  if [[ $distro == arch ]]; then
+    run test -L "$settings/expand/sub/value"
+    run grep -Fxq expanded "$settings/expand/sub/value"
+    run test -L "$settings/compact"
+    run grep -Fxq compacted "$settings/compact"
+  fi
   # On Arch the first pane of the real tmux session runs the checks. On Kali
   # type the same command directly at the SSH-style login shell's prompt.
   run bash -c 'cat > "$HOME/check-shell.zsh"' <<'ZSH'
 {
   print -r -- "user=$USER_LINE"
   bindkey '^Xq'
-  [[ $PROMPT == *starship* ]] && print prompt-ready
+  [[ $PROMPT == *starship* && $STARSHIP_CONFIG == "$HOME/.dotfiles/zsh/starship/starship.toml" ]] && print prompt-ready
   if [[ -n $TMUX ]]; then tmux display-message -p 'tmux-session=#{session_name}'
   elif ! tmux has-session 2>/dev/null; then print plain-ssh; fi
 } > "$HOME/terminal-result"
@@ -126,11 +182,19 @@ TMUX
     run env SSH_TTY=/dev/pts/fixture timeout 30 script -qec 'stty rows 30 cols 100; exec zsh -lic "exit 0"' /dev/null </dev/null > "$fixture/terminal"
     run grep -Fxq 'tmux-session=main' terminal-result
   else
-    run env SSH_TTY=/dev/pts/fixture timeout 30 script -qE never -ec 'zsh -il' /dev/null > "$fixture/terminal" <<'KEYS'
-source ~/check-shell.zsh
-exit 0
-KEYS
-    run grep -Fxq plain-ssh terminal-result
+    if [[ -n ${KALI_ZSHRC:-} ]]; then
+      # Exercise the compinit question seen on hosted Ubuntu with Kali's
+      # shipped startup file and one empty, world-writable completion folder.
+      run mkdir -m 777 fixture-completions
+      run tee .zshenv > /dev/null <<'ZSHENV'
+fpath=("$HOME/fixture-completions" $fpath)
+ZSHENV
+    fi
+    run env SSH_TTY=/dev/pts/fixture timeout 30 python3 /remote/test/kali-login.py </dev/null > "$fixture/terminal" || {
+      cat "$fixture/terminal" >&2; exit 1
+    }
+    if [[ -n ${KALI_ZSHRC:-} ]]; then grep -Fq 'abort compinit [n]?' "$fixture/terminal"; fi
+    run grep -Fxq plain-ssh terminal-result || { cat "$fixture/terminal" >&2; exit 1; }
   fi
   run grep -Fxq 'user=kept' terminal-result
   run grep -q 'Xq.*backward-word' terminal-result
@@ -186,3 +250,32 @@ KEYS
   [[ $(cat "$fixture/home/$distro/.config/dotfiles/machine.conf") == "$before" ]]
   echo "PASS: $distro role, repeat install, fast-forward updates and SSH terminal"
 done
+
+# The running updater must understand the Bash response from a different
+# revision. This fixture emits the frozen v1 record independently of the
+# current producer, including empty action and config selections.
+distro=kali
+echo ID=kali > "$fixture/os-release"
+publish_plan() {
+  cat > "$fixture/remote/lib/install-home.sh" <<PLAN
+#!/usr/bin/env bash
+printf 'Cross-revision selection\n\0'
+printf '%s\0' '$1' '$2' zsh/profiles/kali-study.zsh 1 0 0 '' '' 'home_ssh_key=no home_private_hook=no'
+PLAN
+  git -C "$fixture/remote" add -- lib/install-home.sh
+  git_fixture "Plan for $1/$2"
+}
+publish_plan kali-study work
+run .dotfiles/update --yes > "$fixture/compatible"
+grep -Fxq 'Cross-revision selection' "$fixture/compatible"
+before=$(run git -C .dotfiles rev-parse HEAD)
+[[ $before == "$(git -C "$fixture/remote" rev-parse HEAD)" ]]
+run cp .config/dotfiles/machine.conf before-incompatible
+publish_plan work kali-study
+if run bash -c 'exec .dotfiles/update --yes 2>&1' > "$fixture/incompatible"; then
+  echo 'FAIL: updater accepted swapped role and identity fields'; exit 1
+fi
+grep -Fq 'Incompatible home plan' "$fixture/incompatible"
+[[ $(run git -C .dotfiles rev-parse HEAD) == "$before" ]]
+run cmp before-incompatible .config/dotfiles/machine.conf
+echo 'PASS: cross-revision home plan and incompatible update refusal'

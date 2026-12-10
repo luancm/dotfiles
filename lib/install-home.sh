@@ -2,6 +2,13 @@
 # Resolve the role and saved home actions for the trusted publisher.
 set -euo pipefail
 
+# The updater reading this script's stdout can predate the fetched revision.
+# Callers that did not request a format expect the original v1 record too.
+if [[ ${DOTFILES_HOME_PLAN_VERSION:-1} != 1 ]]; then
+    echo 'Incompatible home plan: this installer supports v1' >&2
+    exit 1
+fi
+
 if ((BASH_VERSINFO[0] < 4)); then
 	echo "Bash 4+ is required (found $BASH_VERSION). On macOS: brew install bash" >&2
 	exit 1
@@ -89,5 +96,9 @@ printf 'Selected home actions: %s\n' "${selected[*]:-none}"
 if (( FORGET_ANSWERS )); then printf 'Reset on apply: %s\n' "$(install_answers_path)" >&2; fi
 activate=1
 for tool in "${role_required[@]}"; do has_role_tool "$tool" || activate=0; done
+# v1: preview text and nine fields, each terminated by NUL. Keep the order
+# fixed for v1 readers. Flags are 0/1; the last three fields are space-separated
+# action names, config groups, and home_ACTION=yes/no settings. Empty lists
+# are empty fields. Any new layout requires explicit version negotiation.
 printf '\0'
 printf '%s\0' "$role" "$identity" "$role_shell" "$activate" "$preview" "$FORGET_ANSWERS" "${selected[*]}" "${role_configs[*]}" "${choices[*]}"

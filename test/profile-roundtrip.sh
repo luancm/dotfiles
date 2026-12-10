@@ -116,6 +116,7 @@ for distro in kali arch; do
     identity=work
   else
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=personal\n" > ~/.config/dotfiles/machine.conf'
+    run env DOTFILES_TEST_DISPOSABLE=1 python3 .dotfiles/test/cancel-setup.py
     # Force a short backup write during publication. The original, saved
     # choices and directory must survive exactly as they were before apply.
     run bash -c 'mkdir -p .config/nvim; head -c 262144 /dev/zero > .config/nvim/init.lua'

@@ -2,6 +2,7 @@
 import ctypes
 import os
 import platform
+import signal
 from pathlib import Path
 import subprocess
 
@@ -46,7 +47,7 @@ def socket_filter(online):
         sc.seccomp_release(ctx)
 
 
-def worker(command, env, cwd, stage=None, online=False, interactive=False):
+def worker(command, env, cwd, stage=None, *, step, online=False, interactive=False):
     fd = None
     if platform.system() == 'Linux':
         bwrap = '/usr/bin/bwrap'
@@ -84,6 +85,12 @@ def worker(command, env, cwd, stage=None, online=False, interactive=False):
                               stdin=None if interactive else subprocess.DEVNULL,
                               stdout=subprocess.PIPE, close_fds=True,
                               pass_fds=(fd,) if fd is not None else ()).stdout
+    except subprocess.CalledProcessError as error:
+        if error.returncode in (-signal.SIGINT, 128 + signal.SIGINT):
+            raise KeyboardInterrupt from None
+        if error.returncode < 0:
+            raise ValueError(f'{step} stopped by signal {-error.returncode}.') from None
+        raise ValueError(f'{step} failed (exit status {error.returncode}).') from None
     finally:
         if fd is not None:
             os.close(fd)

@@ -3,6 +3,7 @@ import contextlib
 import os
 import re
 import secrets
+import signal
 import stat
 import subprocess
 from pathlib import Path
@@ -172,6 +173,15 @@ class HomeFiles:
         return new
 
 
+@contextlib.contextmanager
+def defer_interrupt():
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 class Changes:
     def __init__(self, files):
         self.files = files
@@ -240,9 +250,12 @@ class Changes:
         applied = []
         try:
             for path, old, new in removals + directories + writes:
-                installed = self.files.put(path, old, new)
-                applied.append((path, old, installed))
+                # Record the write before delivering a pending Ctrl+C.
+                with defer_interrupt():
+                    installed = self.files.put(path, old, new)
+                    applied.append((path, old, installed))
         except BaseException:
-            for path, old, new in reversed(applied):
-                self.files.put(path, new, old)
+            with defer_interrupt():
+                for path, old, new in reversed(applied):
+                    self.files.put(path, new, old)
             raise

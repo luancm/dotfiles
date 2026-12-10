@@ -131,6 +131,8 @@ def fast_forward(root, changes, stage, env):
     for path in tree(root, directories=True):
         rel = path.relative_to(root)
         entry = files.state(path, directories=True)
+        if entry is None:
+            raise ValueError(f'Checkout changed while reading {rel}. Retry the update.')
         if rel.parts[0] == '.git' and entry[0] == 'link':
             raise ValueError(f'Refusing redirected Git metadata: {rel}')
         original[rel] = entry
@@ -141,15 +143,16 @@ def fast_forward(root, changes, stage, env):
            '-c', 'protocol.file.allow=always', '-c', 'protocol.https.allow=always',
            '-c', 'protocol.ssh.allow=always', '-c', 'fetch.writeCommitGraph=false',
            '-C', str(staged)]
-    index = worker(git + ['ls-files', '--cached', '-z'], git_env, staged, stage)
+    index = worker(git + ['ls-files', '--cached', '-z'], git_env, staged, stage, step='Reading the Git index')
     tracked = {Path(os.fsdecode(name)) for name in index.split(b'\0') if name}
     if sys.platform == 'darwin':
         # Ask Git which upstream pull will use, including local URL rewrites.
         # Only the trusted caller looks up its hostname. Git and hooks retain
         # the sandbox's denial of host service sockets and Mach lookups.
-        remote = worker(git + ['ls-remote', '--get-url'], git_env, staged, stage)
+        remote = worker(git + ['ls-remote', '--get-url'], git_env, staged, stage, step='Reading the Git remote')
         git += https_resolve_options(os.fsdecode(remote).rstrip('\n'))
-    worker(git + ['pull', '--no-rebase', '--ff-only'], git_env, staged, stage, online=True)
+    worker(git + ['pull', '--no-rebase', '--ff-only'], git_env, staged, stage,
+           step=f'Updating {root.name}', online=True)
     updated = {}
     remaining = set(original)
     # Apply refs after the corresponding objects and working tree contents.
@@ -345,7 +348,7 @@ def stage_git_settings(changes, stage, env, source, interactive):
     git_env = dict(env, TMPDIR=str(stage), DOTFILES=str(source),
                    DOTFILES_GIT_STAGE=str(stage), GIT_CONFIG_GLOBAL=str(stage / '.gitconfig'))
     worker(['bash', str(source / 'git/install.sh')], git_env, stage, stage,
-           interactive=interactive)
+           step='Git configuration', interactive=interactive)
     for path in stage.glob('.gitconfig*'):
         entry = stage_state(path)
         if entry[0] != 'file':
@@ -401,7 +404,7 @@ def optional_hook(changes, stage, command, env, public, private):
     locations[work] = home
     child_env = dict(env, HOME=str(work), TMPDIR=str(temp), DOTFILES=str(public.source),
                      DOTFILES_PRIVATE=str(private.source), XDG_CONFIG_HOME=str(work / '.config'))
-    worker(['bash', str(script)], child_env, work, stage)
+    worker(['bash', str(script)], child_env, work, stage, step=f'Private {script.name} script')
     for path in tree(work):
         rel = path.relative_to(work)
         if rel.parts[0] in ('.dotfiles', '.dotfiles-private'):
@@ -443,7 +446,8 @@ def ssh_key(changes, stage, env):
     if not sys.stdin.isatty():
         raise ValueError('SSH key generation needs a terminal for the passphrase')
     child = dict(env, HOME=str(stage), TMPDIR=str(stage))
-    worker(['ssh-keygen', '-t', 'ed25519', '-f', str(stage / key.name)], child, stage, stage, interactive=True)
+    worker(['ssh-keygen', '-t', 'ed25519', '-f', str(stage / key.name)], child, stage, stage,
+           step='SSH key generation', interactive=True)
     for path in (key, public):
         changes.add(path, stage_state(stage / path.name))
 
@@ -504,7 +508,7 @@ def main():
             print('  [--private-hook | --no-private-hook] [--ssh-key | --no-ssh-key]')
         print('--preview shows the current choices and home changes without applying them.')
         return
-    if Path(os.environ['HOME']) != home:
+    if Path(os.environ.get('HOME', '')) != home:
         raise ValueError('HOME must be the invoking account home')
     ROOT.relative_to(home)
     if ROOT == home:
@@ -535,7 +539,7 @@ def main():
         public = fast_forward(ROOT, changes, scratch(), env) if updating else Checkout(ROOT, ROOT)
         source = public.source
         raw = worker(['bash', str(source / 'lib/install-home.sh'), *args], env, source,
-                     interactive=interactive)
+                     step='Reading installer choices', interactive=interactive)
         plan = read_home_plan(raw, preview, '--forget-answers' in args)
         print(plan.description, end='', flush=True)
         actions = plan.actions.split()
@@ -569,5 +573,8 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as error:
+    except (KeyboardInterrupt, EOFError):
+        print('\nHome setup cancelled.', file=sys.stderr)
+        sys.exit(130)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f'Home setup stopped: {error}')

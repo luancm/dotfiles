@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Package and system changes are started separately from home configuration.
 set -euo pipefail
+trap 'exit 130' INT
+trap 'if [[ $? == 130 ]]; then printf "\nSystem setup cancelled.\n" >&2; fi' EXIT
 
 DOTFILES=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 export DOTFILES
@@ -72,7 +74,7 @@ load_machine_role "$role" "$identity" "$mode"
 actions=("${role_packages[@]}" "${role_recipes[@]}")
 printf 'Available: %s\n' "${actions[*]}" | fold -s -w 76
 printf 'Type names separated by spaces, or "all". Press Enter to cancel.\n'
-IFS= read -r selection || exit 1
+IFS= read -r selection || exit 130
 [[ -n $selection ]] || exit 0
 if [[ $selection != all ]]; then
     read -ra requested <<< "$selection"

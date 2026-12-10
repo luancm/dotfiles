@@ -70,7 +70,7 @@ get_input() {
 		echo ""
 		return 0
 	fi
-	read -r result
+	read -r result || return 130
 	echo "$result"
 }
 
@@ -88,12 +88,16 @@ prompt_confirmation() {
         default="y"; hint="[Y/n]"
     fi
     while true; do
-        answer=$(get_input "$question $hint")
+        answer=$(get_input "$question $hint") || {
+            # Script callers use status 1 for "no". EOF cancels the setup.
+            [[ $- == *i* ]] && return 130
+            exit 130
+        }
         [[ -z "$answer" ]] && answer="$default"
         case $answer in
             Y|y|Yes|yes) return 0;;
             N|n|No|no) return 1;;
-            *) log_warn "Please answer yes or no.";;
+            *) log_warn "Enter y or n, or press Enter for the default." >&2;;
         esac
     done
 }
@@ -121,7 +125,7 @@ prompt_choice() {
     local labels_joined
     labels_joined=$(IFS=/; echo "${labels[*]}")
     while true; do
-        choice=$(get_input "$question [$labels_joined]")
+        choice=$(get_input "$question [$labels_joined]") || return "$?"
         if [[ -z "$choice" ]]; then
             echo "${default,,}"
             return 0
@@ -235,7 +239,7 @@ remembered_choice() {
         # Stale/invalid cached value — fall through and re-prompt.
         log_warn "Ignoring invalid remembered answer for \`$key\`: $stored" >&2
     fi
-    choice=$(prompt_choice "$question" "${choices[@]}")
+    choice=$(prompt_choice "$question" "${choices[@]}") || return "$?"
     dotfiles_noninteractive || set_install_answer "$key" "$choice"
     echo "$choice"
 }

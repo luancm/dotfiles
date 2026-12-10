@@ -2,7 +2,7 @@
 
 # Starship prompt: from the package manager, or else the pinned release
 # binary (STARSHIP_VERSION in lib/versions.env) into ~/.local/bin.
-if command -v starship > /dev/null; then
+if has_role_tool starship; then
   log_success 'Dependency `starship` already installed'
   return 0
 fi
@@ -12,6 +12,7 @@ if is_installer_available && is_package_available starship; then
     log_success 'Dependency `starship` installed successfully'
   else
     log_error 'Failed to install starship'
+    return 1
   fi
   return 0
 fi
@@ -28,11 +29,9 @@ if ! remembered_confirmation starship_official \
   return 0
 fi
 
-sha_var="STARSHIP_SHA256_${arch^^}"
-if install_release_binary starship \
-    "https://github.com/starship/starship/releases/download/${STARSHIP_VERSION}/starship-${arch}-unknown-linux-musl.tar.gz" \
-    "${!sha_var}"; then
+if install_starship_release "$arch"; then
   log_success 'Dependency `starship` installed successfully'
 else
   log_error 'Starship installation failed'
+  return 1
 fi

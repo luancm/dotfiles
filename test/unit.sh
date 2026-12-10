@@ -319,6 +319,10 @@ case_git_signing_off_after_key_removed() {
   commit_elsewhere || fail "commit failed after the key was removed"
 }
 
+case_home_error_handling() {
+  python3 -IB "$DOTFILES/test/home-errors.py"
+}
+
 # --- run ---------------------------------------------------------------------
 
 pattern="${1:-}"

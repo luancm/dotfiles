@@ -34,8 +34,67 @@ jobs:
       - run: test/unit.sh
 
   install:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - run: test/install-smoke.sh ubuntu:24.04
+      - name: Install isolated shell-test prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap libseccomp2 strace zsh tmux
+          source lib/versions.env
+          curl -fsSLo "$RUNNER_TEMP/starship.tar.gz" "https://github.com/starship/starship/releases/download/${STARSHIP_VERSION}/starship-x86_64-unknown-linux-musl.tar.gz"
+          echo "$STARSHIP_SHA256_X86_64  $RUNNER_TEMP/starship.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/starship.tar.gz" -C "$RUNNER_TEMP" starship
+          sudo install "$RUNNER_TEMP/starship" /usr/local/bin/starship
+      - name: Test with Kali's shipped Zsh startup file
+        env:
+          KALI_DEFAULTS_REV: 76c5b1cabf38b12c8f6478e962285f1bf8de8750
+          KALI_ZSHRC_SHA256: 56ad0fc1f9cb19c6c8f3c1db7e370ba79629b8c08d645350e7697ba5fd58a3ed
+        run: |
+          export KALI_ZSHRC="$RUNNER_TEMP/kali.zshrc"
+          curl -fsSLo "$KALI_ZSHRC" "https://gitlab.com/kalilinux/packages/kali-defaults/-/raw/$KALI_DEFAULTS_REV/etc/skel/.zshrc"
+          echo "$KALI_ZSHRC_SHA256  $KALI_ZSHRC" | sha256sum -c -
+          test/install-smoke.sh
+
+  macos-home:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # On PRs the seed is the head. Only the HTTPS pull brings in the
+          # merge commit at GITHUB_REF. The bundle carries no runner credentials.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exercise home setup and a GitHub HTTPS update as a non-admin user
+        run: |
+          bash_bin="$(brew --prefix bash)/bin"
+          if [[ ! -x "$bash_bin/bash" ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash
+          fi
+          account=dotfilesfixture
+          account_uid=730
+          [[ -z "$(dscl . -search /Users UniqueID "$account_uid")" ]]
+          if id "$account" >/dev/null 2>&1; then exit 1; fi
+          sudo dscl . -create "/Users/$account"
+          sudo dscl . -create "/Users/$account" UniqueID "$account_uid"
+          sudo dscl . -create "/Users/$account" PrimaryGroupID 20
+          sudo dscl . -create "/Users/$account" NFSHomeDirectory "/Users/$account"
+          sudo dscl . -create "/Users/$account" UserShell /bin/bash
+          sudo install -d -m 700 -o "$account" -g staff "/Users/$account"
+          fixture=$(mktemp -d /Users/Shared/dotfiles-probe.XXXXXX)
+          git bundle create "$fixture/seed.bundle" HEAD
+          install -m 555 test/macos-home.sh "$fixture/test-home"
+          chmod 755 "$fixture"
+          chmod 444 "$fixture/seed.bundle"
+          outside=/Users/Shared/dotfiles-fixture-outside
+          [[ ! -e $outside && ! -L $outside ]]
+          sudo install -m 600 -o "$account" /dev/null "$outside"
+          cd "$fixture"
+          set -o pipefail
+          sudo -u "$account" -H /usr/bin/env -i HOME="/Users/$account" USER="$account" \
+            TERM=xterm PATH="$bash_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            "$bash_bin/bash" ./test-home "$fixture/seed.bundle" "$outside" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF" "$GITHUB_SHA" 2>&1 | cat

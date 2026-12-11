@@ -250,6 +250,7 @@ def shell_config(changes, shell, activate):
     legacy = b'# Machine-local stub (untracked). Installers such as locstat append below.\n'
     configs = {
         'zsh/zshrc.symlink',
+        'zsh/profiles/mac-work.zsh',
         'zsh/profiles/kali-study.zsh',
         'zsh/profiles/headless-ssh.zsh',
     }
@@ -262,7 +263,7 @@ def shell_config(changes, shell, activate):
     kept = b''.join(line for line in data.splitlines(keepends=True) if line not in managed)
     if activate:
         block = marker + source_line(shell)
-        if shell == 'zsh/zshrc.symlink':
+        if shell in ('zsh/zshrc.symlink', 'zsh/profiles/mac-work.zsh'):
             kept = block + kept
         else:
             if kept and not kept.endswith(b'\n'):

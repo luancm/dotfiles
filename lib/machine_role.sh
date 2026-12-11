@@ -98,7 +98,7 @@ machine_role_detail() {
     case "$1" in
         mac-work)
             printf '%s|%s|%s\n' \
-                'zsh/zshrc.symlink (manual tmux / Rex)' \
+                'zsh/profiles/mac-work.zsh (manual tmux / Rex)' \
                 'atuin, ghostty, mise, nvim, themes · git, agents, localrc' \
                 'Brewfile, Docker, git_tools & core CLI (no tmux)' ;;
         personal-arch)
@@ -163,6 +163,8 @@ load_machine_role() {
     role_packages=()
     role_recipes=()
     role_home_actions=()
+    # shellcheck disable=SC2034 # consumed by setup-system when filtering homebrew/Brewfile
+    role_brew_exclude=()
     role_required=(zsh starship)
     case "$role" in
         default)
@@ -204,7 +206,7 @@ load_machine_role() {
             fi
             ;;
         mac-work)
-            role_shell=zsh/zshrc.symlink
+            role_shell=zsh/profiles/mac-work.zsh
             role_tmux=manual
             role_configs=(atuin ghostty mise nvim themes)
             role_home_actions=(git agents)
@@ -215,6 +217,8 @@ load_machine_role() {
                 _filtered_pkgs+=("$_pkg")
             done
             role_packages=("${_filtered_pkgs[@]}")
+            # shellcheck disable=SC2034
+            role_brew_exclude=(tmux)
             role_recipes=(build_tools git_tools go nvm sesh atuin-import zsh-login)
             if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile docker); fi
             ;;
@@ -224,7 +228,7 @@ load_machine_role() {
             role_configs=(atuin nvim themes tmux)
             role_home_actions=(git)
             role_packages=(curl openssh zsh neovim ripgrep fd fzf zoxide tmux atuin starship)
-            role_recipes=(git_tools atuin-import tmux-plugins zsh-login)
+            role_recipes=(git_tools sesh atuin-import tmux-plugins zsh-login)
             ;;
         cyber-study-lab)
             role_shell=zsh/profiles/kali-study.zsh

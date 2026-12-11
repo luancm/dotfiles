@@ -2,7 +2,13 @@
 # Package and system changes are started separately from home configuration.
 set -euo pipefail
 trap 'exit 130' INT
-trap 'if [[ $? == 130 ]]; then printf "\nSystem setup cancelled.\n" >&2; fi' EXIT
+_BREWFILE_TMP=''
+_setup_system_cleanup() {
+    local rc=$?
+    [[ -n "$_BREWFILE_TMP" ]] && rm -f -- "$_BREWFILE_TMP"
+    if (( rc == 130 )); then printf '\nSystem setup cancelled.\n' >&2; fi
+}
+trap '_setup_system_cleanup' EXIT
 
 DOTFILES=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 export DOTFILES
@@ -290,6 +296,41 @@ skip_brew_upgrade() {
     return 1
 }
 
+_brewfile_excluded() {
+    local pkg="$1" excluded
+    (( ${#role_brew_exclude[@]} > 0 )) || return 1
+    for excluded in "${role_brew_exclude[@]}"; do
+        [[ "$pkg" == "$excluded" ]] && return 0
+    done
+    return 1
+}
+
+_EFFECTIVE_BREWFILE=''
+_prepare_brewfile() {
+    local src="$DOTFILES/homebrew/Brewfile"
+    if (( ${#role_brew_exclude[@]} == 0 )); then
+        _EFFECTIVE_BREWFILE="$src"
+        return 0
+    fi
+    if [[ -z "$_BREWFILE_TMP" ]]; then
+        _BREWFILE_TMP=$(mktemp "${TMPDIR:-/tmp}/dotfiles-brewfile.XXXXXX")
+    fi
+    : > "$_BREWFILE_TMP"
+    local line pkg pat skip
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        skip=0
+        for pkg in "${role_brew_exclude[@]}"; do
+            pat="^[[:space:]]*(brew|cask)[[:space:]]+[\"']${pkg}[\"']([[:space:],#]|$)"
+            if [[ "$line" =~ $pat ]]; then
+                skip=1
+                break
+            fi
+        done
+        (( skip )) || printf '%s\n' "$line" >> "$_BREWFILE_TMP"
+    done < "$src"
+    _EFFECTIVE_BREWFILE="$_BREWFILE_TMP"
+}
+
 ui_phase "Running system $mode" green "${#actions[@]} selected"
 
 # Read by system recipes that distinguish Darwin and Linux.
@@ -303,15 +344,17 @@ for action in "${actions[@]}"; do
         # shellcheck disable=SC1090
         case "$action" in
             brewfile)
+                _prepare_brewfile
                 if [[ $mode == install ]]; then
-                    brew bundle install --no-upgrade --file "$DOTFILES/homebrew/Brewfile"
+                    brew bundle install --no-upgrade --file "$_EFFECTIVE_BREWFILE"
                 else
                     for kind in formula cask; do
-                        members=$(brew bundle list "--$kind" --file "$DOTFILES/homebrew/Brewfile")
+                        members=$(brew bundle list "--$kind" --file "$_EFFECTIVE_BREWFILE")
                         outdated=$(brew outdated "--$kind" --quiet)
                         while IFS= read -r name; do
                             [[ -n $name ]] || continue
                             grep -Fxq -- "$name" <<< "$members" || continue
+                            _brewfile_excluded "$name" && continue
                             skip_brew_upgrade "$name" || brew upgrade "--$kind" "$name"
                         done <<< "$outdated"
                     done

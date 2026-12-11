@@ -403,12 +403,13 @@ case_profiles_first_class_and_compat() {
   [[ " ${role_configs[*]} " == *" opencode "* ]] || fail "personal-arch personal missing opencode"
 
   load_machine_role mac-work personal install
-  [[ "$role_shell" == "zsh/zshrc.symlink" && "$role_tmux" == "manual" ]] || fail "mac-work shell/tmux wrong ($role_shell / $role_tmux)"
+  [[ "$role_shell" == "zsh/profiles/mac-work.zsh" && "$role_tmux" == "manual" ]] || fail "mac-work shell/tmux wrong ($role_shell / $role_tmux)"
   [[ " ${role_configs[*]} " != *" opencode "* ]] || fail "mac-work must exclude opencode"
   [[ " ${role_configs[*]} " != *" tmux "* ]] || fail "mac-work must exclude tmux config"
   [[ " ${role_configs[*]} " == *" ghostty "* ]] || fail "mac-work must keep ghostty config"
   [[ " ${role_recipes[*]} " != *" tmux-plugins "* ]] || fail "mac-work must exclude tmux-plugins recipe"
   [[ " ${role_packages[*]} " != *" tmux "* ]] || fail "mac-work must exclude tmux package"
+  [[ " ${role_brew_exclude[*]} " == *" tmux "* ]] || fail "mac-work must exclude tmux from Brewfile"
   [[ "$(machine_role_identity_hint mac-work)" == "work" ]] || fail "mac-work identity hint should be work"
 
   # Fresh installs hide `default`; legacy saved `default` keeps it first.
@@ -424,6 +425,7 @@ case_profiles_first_class_and_compat() {
   [[ "$role_shell" == "zsh/profiles/headless-ssh.zsh" && "$role_tmux" == "manual" ]] || fail "headless-ssh shell/tmux wrong"
   [[ "${role_configs[*]}" == "atuin nvim themes tmux" ]] || fail "headless-ssh configs wrong: ${role_configs[*]}"
   [[ " ${role_configs[*]} " != *" ghostty "* ]] || fail "headless-ssh must not include desktop configs"
+  [[ " ${role_recipes[*]} " == *" sesh "* ]] || fail "headless-ssh must include sesh recipe for tmux prefix+T"
 
   load_machine_role cyber-study-lab unknown install
   [[ "$role_shell" == "zsh/profiles/kali-study.zsh" && "$role_tmux" == "manual" ]] || fail "cyber-study-lab wrong"

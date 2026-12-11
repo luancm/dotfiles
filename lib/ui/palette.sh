@@ -53,6 +53,7 @@ ui_load_palette() {
         key="${line%%=*}"
         val="${line#*=}"
         case "$key" in
+            # shellcheck disable=SC2034 # exposed for callers/tests inspecting palette flavor
             flavor) UI_FLAVOR="$val" ;;
             base|mantle|crust|surface0|surface1|overlay0|overlay1|overlay2|subtext0|text|mauve|lavender|blue|sapphire|teal|green|yellow|peach|red)
                 printf -v "UI_HEX_${key}" '%s' "$val" ;;
@@ -60,30 +61,35 @@ ui_load_palette() {
     done < "$file"
 }
 
-ui_select_style() {
+_ui_resolve_style() {
     if [[ -n "${NO_COLOR:-}" ]]; then
-        printf 'plain\n'
+        UI_STYLE='plain'
         return 0
     fi
     local requested="${DOTFILES_UI:-}"
     requested="${requested,,}"
     if [[ -n "$requested" ]]; then
-        printf '%s\n' "$requested"
+        UI_STYLE="$requested"
         return 0
     fi
     if [[ "${TERM:-}" == "dumb" ]]; then
-        printf 'plain\n'
+        UI_STYLE='plain'
         return 0
     fi
     if [[ -t 1 ]]; then
-        printf 'pills\n'
+        UI_STYLE='pills'
     else
-        printf 'plain\n'
+        UI_STYLE='plain'
     fi
 }
 
+ui_select_style() {
+    _ui_resolve_style
+    printf '%s\n' "$UI_STYLE"
+}
+
 ui_detect_capabilities() {
-    UI_STYLE="$(ui_select_style)"
+    _ui_resolve_style
     UI_COLOR=0
     UI_TRUECOLOR=0
     UI_POWERLINE=0
@@ -201,5 +207,5 @@ ui_pill() {
     fi
 }
 
-ui_load_palette
+ui_load_palette "$_UI_DIR/palette.env"
 ui_detect_capabilities

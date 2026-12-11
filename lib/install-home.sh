@@ -86,10 +86,12 @@ declare -A action_val=()
 
 # Seed prior choices when returning from Preview -> Edit choices (b).
 resuming=0
+role_picked=0
+identity_picked=0
 if [[ "${DOTFILES_WIZARD_RESUME:-0}" == "1" ]]; then
     resuming=1
-    if [[ -n "${DOTFILES_SEED_ROLE:-}" ]]; then role="$DOTFILES_SEED_ROLE"; fi
-    if [[ -n "${DOTFILES_SEED_IDENTITY:-}" ]]; then identity="$DOTFILES_SEED_IDENTITY"; fi
+    if [[ -n "${DOTFILES_SEED_ROLE:-}" ]]; then role="$DOTFILES_SEED_ROLE"; role_picked=1; fi
+    if [[ -n "${DOTFILES_SEED_IDENTITY:-}" ]]; then identity="$DOTFILES_SEED_IDENTITY"; identity_picked=1; fi
     if [[ -n "${DOTFILES_SEED_CHOICES:-}" ]]; then
         for pair in ${DOTFILES_SEED_CHOICES}; do
             k="${pair%%=*}"
@@ -186,7 +188,7 @@ if (( !preview )) && ! dotfiles_noninteractive && [[ ${DOTFILES_COMMAND:-install
             1)
                 _render_step_trail 1
                 picker_seed=''
-                if [[ -n "$saved_role" ]] || (( resuming )) || (( role_flag )); then
+                if [[ -n "$saved_role" ]] || (( resuming )) || (( role_flag )) || (( role_picked )); then
                     picker_seed="$role"
                 fi
                 mapfile -t role_choices < <(machine_role_choices "$picker_seed")
@@ -208,10 +210,11 @@ if (( !preview )) && ! dotfiles_noninteractive && [[ ${DOTFILES_COMMAND:-install
                 fi
                 if (( rc == 130 )); then exit 130; fi
                 role="$chosen_role"
+                role_picked=1
                 load_machine_role "$role" "$identity"
-                if [[ "$identity" == "unknown" ]]; then
+                if (( !identity_flag && !identity_picked && !resuming )) && [[ -z "$saved_identity" ]]; then
                     hint_id=$(machine_role_identity_hint "$role")
-                    if [[ -n "$hint_id" ]]; then identity="$hint_id"; fi
+                    identity="${hint_id:-unknown}"
                 fi
                 if (( show_identity_step )); then
                     step=2
@@ -270,6 +273,7 @@ if (( !preview )) && ! dotfiles_noninteractive && [[ ${DOTFILES_COMMAND:-install
                     continue
                 fi
                 identity="$chosen_id"
+                identity_picked=1
                 step=3
                 ;;
             3)

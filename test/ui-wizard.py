@@ -206,7 +206,7 @@ class PaletteAndRendererTests(unittest.TestCase):
         )
         plan = home_setup.HomePlan(
             'Machine role: mac-work\ntmux startup: manual\nHome settings for install and update:\n  yes  Apply dotfiles aliases',
-            'mac-work', 'work', 'zsh/zshrc.symlink', '1', '0', '0',
+            'mac-work', 'work', 'zsh/profiles/mac-work.zsh', '1', '0', '0',
             'git localrc private_hook', 'atuin ghostty mise nvim themes',
             'home_git=yes home_localrc=yes home_private_hook=yes home_ssh_key=no',
         )
@@ -236,7 +236,7 @@ class PaletteAndRendererTests(unittest.TestCase):
         self.assertIn('─' * 40, rendered)
         self.assertIn('Home plan', rendered)
         self.assertIn('writes confined to $HOME', rendered)
-        self.assertIn('zsh/zshrc.symlink', rendered)
+        self.assertIn('zsh/profiles/mac-work.zsh', rendered)
         self.assertIn('(tmux: manual)', rendered)
         self.assertIn('ssh_key (off)', rendered)
         self.assertIn('Planned changes', rendered)
@@ -275,8 +275,61 @@ class ShellConfigProfileTests(unittest.TestCase):
             finally:
                 os.close(files.fd)
 
+    def test_shell_config_supports_mac_work_profile_and_disables_auto_tmux(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            (home / '.zshrc').write_text('export KEEP_ME=1\n', encoding='utf-8')
+            fake_root = home / '.dotfiles'
+            fake_root.mkdir()
+            files = HomeFiles(home)
+            try:
+                changes = Changes(files)
+                with patch.object(home_setup, 'ROOT', fake_root):
+                    home_setup.shell_config(changes, 'zsh/profiles/mac-work.zsh', True)
+                changes.apply()
+                content = (home / '.zshrc').read_text(encoding='utf-8')
+                self.assertIn('export KEEP_ME=1\n', content)
+                self.assertIn('zsh/profiles/mac-work.zsh', content)
+                self.assertTrue(content.startswith('# Managed by dotfiles: shell startup\n'))
+            finally:
+                os.close(files.fd)
+
+            # Sourcing zsh/profiles/mac-work.zsh must set NO_AUTO_TMUX=1 while
+            # sourcing zsh/zshrc.symlink and restore the previous state afterward.
+            stub_root = Path(tmp).resolve() / 'stub-dotfiles'
+            (stub_root / 'zsh' / 'profiles').mkdir(parents=True)
+            (stub_root / 'zsh' / 'profiles' / 'mac-work.zsh').write_text(
+                (ROOT / 'zsh/profiles/mac-work.zsh').read_text(encoding='utf-8'),
+                encoding='utf-8',
+            )
+            (stub_root / 'zsh' / 'zshrc.symlink').write_text(
+                'print -r -- "INSIDE=${NO_AUTO_TMUX:-unset}"\n',
+                encoding='utf-8',
+            )
+            res = subprocess.run(
+                [
+                    'zsh', '-fc',
+                    f'unset NO_AUTO_TMUX; source {str(stub_root / "zsh/profiles/mac-work.zsh")!r}; '
+                    'print -r -- "AFTER=${NO_AUTO_TMUX:-unset}"',
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.stdout.splitlines(), ['INSIDE=1', 'AFTER=unset'])
+
 
 class InstallWizardPtyTests(unittest.TestCase):
+    def _role_order(self, seed: str = '') -> list[str]:
+        res = subprocess.run(
+            ['bash', '-c', 'source "$DOTFILES/lib/machine_role.sh"; machine_role_choices "$1"', '_', seed],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, 'DOTFILES': str(ROOT)},
+        )
+        return [line.strip() for line in res.stdout.splitlines() if line.strip()]
+
     def _clean_env(self, home: Path, extra=None):
         env = {
             'HOME': str(home),
@@ -292,20 +345,40 @@ class InstallWizardPtyTests(unittest.TestCase):
             env.update(extra)
         return env
 
+    def test_bash_palette_auto_detects_pills_on_tty_without_dotfiles_ui(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            env = self._clean_env(home)
+            env.pop('DOTFILES_UI', None)
+            env['DOTFILES'] = str(ROOT)
+            code, transcript, _ = run_pty(
+                [
+                    'bash', '-c',
+                    'source "$DOTFILES/lib/io_handlers.sh"; '
+                    'printf "STYLE=%s RAW=%d\\n" "$UI_STYLE" "$(ui_can_use_raw_keys && echo 1 || echo 0)"',
+                ],
+                [],
+                env=env,
+            )
+            self.assertEqual(code, 0, transcript.decode(errors='replace'))
+            self.assertIn(b'STYLE=pills RAW=1', transcript)
+
     def test_install_home_arrow_keys_back_navigation_and_space_checklist(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
-            # Default role order starts with 'default' and ends with 'cyber-study-lab'
-            # on both macOS and Linux. Wrapping up (\x1b[A) selects cyber-study-lab
-            # (leaving identity=unknown); backing out (\x1b[D) returns to Step 1 where
-            # index 2 is headless-ssh on both macOS and Linux.
+            # Fresh install picks cyber-study-lab via Up arrow; backing out of
+            # Identity preserves cyber-study-lab at index 0, so compute the
+            # exact Down count to headless-ssh for this platform's role order.
+            revisit_order = self._role_order('cyber-study-lab')
+            self.assertEqual(revisit_order[0], 'cyber-study-lab')
+            headless_downs = revisit_order.index('headless-ssh')
             steps = [
                 # Step 1 -> Up arrow wraps to cyber-study-lab + Enter
                 (b'Which machine profile?', b'\x1b[A\r'),
                 # Step 2 -> Left arrow goes back to Step 1
                 (b'Which identity should integrations use?', b'\x1b[D'),
-                # Step 1 -> Down, Down (\x1b[B \x1b[B) picks headless-ssh + Enter
-                (b'Which machine profile?', b'\x1b[B\x1b[B\r'),
+                # Step 1 -> Move to headless-ssh in actual platform order + Enter
+                (b'Which machine profile?', (b'\x1b[B' * headless_downs) + b'\r'),
                 # Step 2 -> Down, Down (unknown -> work -> personal) + Enter
                 (b'Which identity should integrations use?', b'\x1b[B\x1b[B\r'),
                 # Step 3 -> press b to step back to Step 2
@@ -339,6 +412,33 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertIn(b'Home actions:', transcript)
             self.assertIn(b'\x1b[?25h', transcript)
             # Zero writes to HOME by lib/install-home.sh.
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_install_home_back_from_identity_preserves_profile_choice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            steps = [
+                # Step 1 -> Up arrow wraps to cyber-study-lab + Enter
+                (b'Which machine profile?', b'\x1b[A\r'),
+                # Step 2 -> Left arrow goes back to Step 1
+                (b'Which identity should integrations use?', b'\x1b[D'),
+                # Step 1 -> Enter immediately keeps cyber-study-lab (not index 0 default)
+                (b'Which machine profile?', b'\r'),
+                # Step 2 -> Enter keeps unknown
+                (b'Which identity should integrations use?', b'\r'),
+                # Step 3 -> Enter confirms defaults
+                (b'Space toggle', b'\r'),
+            ]
+            code, transcript, stdout_raw = run_pty(
+                ['bash', str(ROOT / 'lib/install-home.sh')],
+                steps,
+                env=self._clean_env(home),
+                capture_stdout_pipe=True,
+            )
+            self.assertEqual(code, 0, transcript.decode(errors='replace'))
+            plan = home_setup.read_home_plan(stdout_raw, preview=False, reset=False)
+            self.assertEqual(plan.role, 'cyber-study-lab')
+            self.assertEqual(plan.identity, 'unknown')
             self.assertEqual(list(home.iterdir()), [])
 
     def test_install_home_inside_home_worker_sandbox_pty(self):

@@ -323,6 +323,131 @@ case_home_error_handling() {
   python3 -IB "$DOTFILES/test/home-errors.py"
 }
 
+# --- lib/ui/ & lib/io_handlers.sh -------------------------------------------
+
+case_ui_bash_plain_no_shlvl_and_yellow_warn() {
+  local out
+  out=$(DOTFILES_UI=plain NO_COLOR=1 bash -c '
+    source "$DOTFILES/lib/io_handlers.sh"
+    log_info "hello"
+    log_success "good"
+    log_warn "careful"
+    log_error "bad"
+  ')
+  [[ "$out" == *"[ .. ] hello"* ]] || fail "missing plain info: $out"
+  [[ "$out" == *"[ OK ] good"* ]] || fail "missing plain success: $out"
+  [[ "$out" == *"[ !! ] careful"* ]] || fail "missing plain warn: $out"
+  [[ "$out" == *"[FAIL] bad"* ]] || fail "missing plain error: $out"
+  # No SHLVL leading indentation on plain lines.
+  grep -Fxq '[ .. ] hello' <<< "$out" || fail "unexpected indentation: $out"
+  # Verify log_warn uses yellow (not blue) when color is enabled.
+  local colored
+  colored=$(NO_COLOR='' DOTFILES_UI=plain COLORTERM='' TERM=xterm bash -c '
+    source "$DOTFILES/lib/io_handlers.sh"
+    UI_COLOR=1
+    UI_TRUECOLOR=0
+    log_warn "warn-color"
+  ')
+  [[ "$colored" == *$'\033[93m'* ]] || fail "log_warn did not use yellow ANSI: $(printf '%q' "$colored")"
+}
+
+case_ui_bash_pills_and_no_color_override() {
+  local pills_out plain_out
+  pills_out=$(NO_COLOR='' TERM=xterm-256color DOTFILES_UI=pills COLORTERM=truecolor LANG=en_US.UTF-8 COLUMNS=80 bash -c '
+    source "$DOTFILES/lib/io_handlers.sh"
+    ui_banner dotfiles mauve "title:home install" "role:mac-work" "id:work" "os:macOS" "+private"
+    ui_phase "Home plan" mauve "writes confined to \$HOME"
+    ui_footer Done "All set"
+  ')
+  [[ "$pills_out" == *"λ dotfiles"* ]] || fail "missing λ banner: $pills_out"
+  [[ "$pills_out" == *"home install"* ]] || fail "missing bold title in banner: $pills_out"
+  [[ "$pills_out" == *"role: mac-work"* ]] || fail "missing role pill: $pills_out"
+  [[ "$pills_out" == *"macOS"* ]] || fail "missing OS pill: $pills_out"
+  [[ "$pills_out" == *"+private"* ]] || fail "missing +private pill: $pills_out"
+  [[ "$pills_out" == *"────────────────────"* ]] || fail "missing horizontal divider rule: $pills_out"
+  [[ "$pills_out" == *"◆"* ]] || fail "missing phase diamond: $pills_out"
+  [[ "$pills_out" == *"writes confined to \$HOME"* ]] || fail "missing phase detail: $pills_out"
+
+  plain_out=$(NO_COLOR=1 DOTFILES_UI=pills bash -c '
+    source "$DOTFILES/lib/io_handlers.sh"
+    log_info "clean"
+  ')
+  [[ "$plain_out" == "[ .. ] clean" ]] || fail "NO_COLOR did not override pills: $(printf '%q' "$plain_out")"
+}
+
+case_ui_bash_nav_prompts() {
+  local ans rc=0
+  ans=$(DOTFILES_YES=0 DOTFILES_NONINTERACTIVE=0 bash -c '
+    source "$DOTFILES/lib/io_handlers.sh"
+    dotfiles_noninteractive() { return 1; }
+    prompt_choice_nav 1 "Pick one" Alpha Beta
+  ' <<< "b" 2>/dev/null) || rc=$?
+  (( rc == 2 )) || fail "expected rc=2 for back, got $rc (ans=$ans)"
+
+  rc=0
+  DOTFILES_YES=0 DOTFILES_NONINTERACTIVE=0 bash -c '
+    source "$DOTFILES/lib/io_handlers.sh"
+    dotfiles_noninteractive() { return 1; }
+    prompt_confirmation_nav 1 "Proceed?" y
+  ' <<< "back" 2>/dev/null || rc=$?
+  (( rc == 2 )) || fail "expected rc=2 for confirmation back, got $rc"
+}
+
+# --- lib/machine_role.sh: first-class profiles ------------------------------
+
+case_profiles_first_class_and_compat() {
+  source "$DOTFILES/lib/machine_role.sh"
+
+  load_machine_role personal-arch personal install
+  [[ "$role_shell" == "zsh/zshrc.symlink" && "$role_tmux" == "auto-attach" ]] || fail "personal-arch shell/tmux wrong"
+  [[ " ${role_configs[*]} " == *" opencode "* ]] || fail "personal-arch personal missing opencode"
+
+  load_machine_role mac-work personal install
+  [[ "$role_shell" == "zsh/profiles/mac-work.zsh" && "$role_tmux" == "manual" ]] || fail "mac-work shell/tmux wrong ($role_shell / $role_tmux)"
+  [[ " ${role_configs[*]} " != *" opencode "* ]] || fail "mac-work must exclude opencode"
+  [[ " ${role_configs[*]} " != *" tmux "* ]] || fail "mac-work must exclude tmux config"
+  [[ " ${role_configs[*]} " == *" ghostty "* ]] || fail "mac-work must keep ghostty config"
+  [[ " ${role_recipes[*]} " != *" tmux-plugins "* ]] || fail "mac-work must exclude tmux-plugins recipe"
+  [[ " ${role_packages[*]} " != *" tmux "* ]] || fail "mac-work must exclude tmux package"
+  [[ " ${role_brew_exclude[*]} " == *" tmux "* ]] || fail "mac-work must exclude tmux from Brewfile"
+  [[ "$(machine_role_identity_hint mac-work)" == "work" ]] || fail "mac-work identity hint should be work"
+
+  # Fresh installs hide `default`; legacy saved `default` keeps it first.
+  local fresh_choices saved_default_choices
+  fresh_choices=$(machine_role_choices "")
+  if grep -Fxq 'default' <<< "$fresh_choices"; then
+    fail "fresh machine_role_choices must hide default: $fresh_choices"
+  fi
+  saved_default_choices=$(machine_role_choices "default")
+  [[ "$(head -1 <<< "$saved_default_choices")" == "default" ]] || fail "saved default must appear first: $saved_default_choices"
+
+  load_machine_role headless-ssh work install
+  [[ "$role_shell" == "zsh/profiles/headless-ssh.zsh" && "$role_tmux" == "manual" ]] || fail "headless-ssh shell/tmux wrong"
+  [[ "${role_configs[*]}" == "atuin nvim themes tmux" ]] || fail "headless-ssh configs wrong: ${role_configs[*]}"
+  [[ " ${role_configs[*]} " != *" ghostty "* ]] || fail "headless-ssh must not include desktop configs"
+  [[ " ${role_recipes[*]} " == *" sesh "* ]] || fail "headless-ssh must include sesh recipe for tmux prefix+T"
+
+  load_machine_role cyber-study-lab unknown install
+  [[ "$role_shell" == "zsh/profiles/kali-study.zsh" && "$role_tmux" == "manual" ]] || fail "cyber-study-lab wrong"
+  [[ "${role_packages[*]}" == "zsh starship" ]] || fail "cyber-study-lab packages wrong: ${role_packages[*]}"
+
+  # kali-study enforces Kali Linux and matches cyber-study-lab on Kali.
+  linux_distribution_is() { return 1; }
+  if load_machine_role kali-study work install 2>/dev/null; then
+    fail "kali-study should fail on non-Kali"
+  fi
+  linux_distribution_is() { [[ "$1" == "kali" ]]; }
+  load_machine_role kali-study work install || fail "kali-study failed when linux_distribution_is=kali"
+  [[ "$role_shell" == "zsh/profiles/kali-study.zsh" && "$role_tmux" == "manual" ]] || fail "kali-study wrong on Kali"
+
+  load_machine_role default personal install
+  [[ "$role_shell" == "zsh/zshrc.symlink" && "$role_tmux" == "auto-attach" ]] || fail "default profile broken"
+}
+
+case_ui_and_wizard_suite() {
+  python3 -IB "$DOTFILES/test/ui-wizard.py"
+}
+
 # --- run ---------------------------------------------------------------------
 
 pattern="${1:-}"

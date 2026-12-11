@@ -1,59 +1,51 @@
 #!/usr/bin/env bash
+# Shared CLI UI, logging, prompts, and remembered-answer helpers.
 
-# Try to use tput for colors, fallback to ANSI codes if terminal is unknown
-if tput sgr0 &>/dev/null; then
-	# tput works - use it
-	reset=$(tput sgr0)
-	bold=$(tput bold)
-	rcolor=$(tput setaf 7) # Default color (white)
-	red=$(tput setaf 1)
-	green=$(tput setaf 2)
-	blue=$(tput setaf 4)
-	yellow=$(tput setaf 3)
+_IO_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# Load the pluggable Catppuccin UI layer when present; keep a self-contained
+# plain fallback so standalone/staged copies (e.g. test/staged-home.sh) work.
+if [[ -r "$_IO_LIB_DIR/ui/palette.sh" && -r "$_IO_LIB_DIR/ui/renderers/plain.sh" ]]; then
+	# shellcheck source=lib/ui/palette.sh
+	source "$_IO_LIB_DIR/ui/palette.sh"
+	if [[ -r "$_IO_LIB_DIR/ui/renderers/${UI_STYLE}.sh" ]]; then
+		# shellcheck disable=SC1090
+		source "$_IO_LIB_DIR/ui/renderers/${UI_STYLE}.sh"
+	else
+		# shellcheck source=lib/ui/renderers/plain.sh
+		source "$_IO_LIB_DIR/ui/renderers/plain.sh"
+	fi
 else
-	# tput failed (unknown terminal) - use ANSI escape codes
-	reset=$'\033[0m'
-	bold=$'\033[1m'
-	rcolor=$'\033[37m'  # White
-	red=$'\033[31m'
-	green=$'\033[32m'
-	blue=$'\033[34m'
-	yellow=$'\033[33m'
+	# shellcheck disable=SC2034
+	UI_STYLE='plain'
+	# shellcheck disable=SC2034
+	UI_COLOR=0
+	_ui_log_info() { printf '[ .. ] %s\n' "$1"; }
+	_ui_log_success() { printf '[ OK ] %s\n' "$1"; }
+	_ui_log_warn() { printf '[ !! ] %s\n' "$1"; }
+	_ui_log_error() { printf '[FAIL] %s\n\n' "$1"; }
+	_ui_prompt_prefix() { printf '[ ?? ] %s ' "$1"; }
+	_ui_banner() { :; }
+	_ui_trail() { :; }
+	_ui_phase() { _ui_log_info "$1"; }
+	_ui_dim() { printf '%s\n' "$1"; }
+	_ui_kv() { printf '%s: %s\n' "$1" "$2"; }
+	_ui_prompt_box() { _ui_prompt_prefix "$1${2:+ $2}"; }
+	_ui_footer() { _ui_log_success "$2"; }
 fi
 
-indent_prefix() {
-	# Insert tab for each shell interpreted created (calling (bash/sh -c/zsh) <file>). REF=https://unix.stackexchange.com/questions/232384/argument-string-to-integer-in-bash
-	local tab_count=$(($SHLVL - 1))
-	local prefix=''
-	local i=0
-	if [ $tab_count -le 0 ]; then
-		echo $prefix
-	else
-		while [ $(( ( i += 1 ) <= $tab_count )) -ne 0 ]; do prefix+="  "; done
-		echo $prefix
-	fi
-}
+log_info() { _ui_log_info "$1"; }
+log_success() { _ui_log_success "$1"; }
+log_warn() { _ui_log_warn "$1"; }
+log_error() { _ui_log_error "$1"; }
 
-log_info() {
-	prefix=$(IFS= indent_prefix)
-	printf "%s%s[%s .. %s]%s %s\n" "${prefix}" "${bold}" "${blue}" "${rcolor}" "${reset}" "$1"
-}
-
-log_success() {
-	prefix=$(IFS= indent_prefix)
-	printf "%s%s[%s OK %s]%s %s\n" "${prefix}" "${bold}" "${green}" "${rcolor}" "${reset}" "$1"
-}
-
-log_warn() {
-	prefix=$(IFS= indent_prefix)
-	printf "%s%s[%s !! %s]%s %s\n" "${prefix}" "${bold}" "${blue}" "${rcolor}" "${reset}" "$1"
-}
-
-log_error() {
-	prefix=$(IFS= indent_prefix)
-	printf "%s%s[%sFAIL%s]%s %s\n" "${prefix}" "${bold}" "${red}" "${rcolor}" "${reset}" "$1"
-	echo ''
-}
+ui_banner() { _ui_banner "$@"; }
+ui_trail() { _ui_trail "$@"; }
+ui_phase() { _ui_phase "$@"; }
+ui_dim() { _ui_dim "$@"; }
+ui_kv() { _ui_kv "$@"; }
+ui_prompt_box() { _ui_prompt_box "$@"; }
+ui_footer() { _ui_footer "$@"; }
 
 # Non-interactive mode: set DOTFILES_YES=1 or pass --yes to install/update.
 # Prompts then accept their default without reading stdin.
@@ -61,10 +53,30 @@ dotfiles_noninteractive() {
 	[[ "${DOTFILES_YES:-0}" == "1" ]] || [[ "${DOTFILES_NONINTERACTIVE:-0}" == "1" ]] || [[ ! -t 0 ]]
 }
 
+# Raw single-key menus activate ONLY on an interactive TTY with the pills renderer.
+ui_can_use_raw_keys() {
+	[[ -t 0 && -t 2 && "${UI_STYLE:-plain}" == "pills" ]] && ! dotfiles_noninteractive && declare -F _ui_select_menu >/dev/null
+}
+
+ui_select_menu() { _ui_select_menu "$@"; }
+ui_multiselect_menu() { _ui_multiselect_menu "$@"; }
+ui_confirm_menu() { _ui_confirm_menu "$@"; }
+
 get_input() {
-	prefix=$(IFS= indent_prefix)
 	local result
-	printf "%s%s[%s ?? %s]%s %s " "${prefix}" "${bold}" "${yellow}" "${rcolor}" "${reset}" "$1" >&2
+	_ui_prompt_prefix "$1" >&2
+	if dotfiles_noninteractive; then
+		printf "(noninteractive)\n" >&2
+		echo ""
+		return 0
+	fi
+	read -r result || return 130
+	echo "$result"
+}
+
+get_box_input() {
+	local question="$1" hint="${2:-}" result
+	ui_prompt_box "$question" "$hint" >&2
 	if dotfiles_noninteractive; then
 		printf "(noninteractive)\n" >&2
 		echo ""
@@ -98,6 +110,40 @@ prompt_confirmation() {
             Y|y|Yes|yes) return 0;;
             N|n|No|no) return 1;;
             *) log_warn "Enter y or n, or press Enter for the default." >&2;;
+        esac
+    done
+}
+
+# Back-navigable yes/no confirmation.
+# Usage: prompt_confirmation_nav <allow_back:0|1> <question> [default] [yes_label] [no_label] [back_label]
+# Returns: 0=yes, 1=no, 2=back (when allow_back=1), 130=EOF/cancel.
+prompt_confirmation_nav() {
+    local allow_back="$1" question="$2" default="${3:-y}"
+    local yes_label="${4:-Yes}" no_label="${5:-No}" back_label="${6:-← Back}"
+    if ui_can_use_raw_keys && declare -F _ui_confirm_menu >/dev/null; then
+        local rc=0
+        _ui_confirm_menu "$allow_back" "$question" "$default" "$yes_label" "$no_label" "$back_label" || rc=$?
+        if (( rc != 3 )); then return "$rc"; fi
+    fi
+    local hint answer
+    if [[ "${default,,}" == "n" ]]; then
+        default="n"; hint="[y/N]"
+    else
+        default="y"; hint="[Y/n]"
+    fi
+    if [[ "$allow_back" == "1" ]]; then
+        hint="$hint  (b = back)"
+    fi
+    while true; do
+        answer=$(get_box_input "$question" "$hint") || return 130
+        [[ -z "$answer" ]] && answer="$default"
+        case "${answer,,}" in
+            y|yes) return 0 ;;
+            n|no) return 1 ;;
+            b|back)
+                if [[ "$allow_back" == "1" ]]; then return 2; fi
+                log_warn "Enter y or n, or press Enter for the default." >&2 ;;
+            *) log_warn "Enter y or n, or press Enter for the default." >&2 ;;
         esac
     done
 }
@@ -138,6 +184,82 @@ prompt_choice() {
                 return 0
             fi
         done
+        log_warn "Please answer one of: $labels_joined" >&2
+    done
+}
+
+# Back-navigable multi-choice prompt.
+# Matches exact word, 1-based index (when >2 choices), or unambiguous prefix/first letter.
+# Usage: answer=$(prompt_choice_nav <allow_back:0|1> <question> Choice1 Choice2 ...)
+# Each Choice may optionally carry a "|description" suffix for interactive menus.
+# Returns: 0=matched (echoed lowercased to stdout), 2=back (when allow_back=1), 130=EOF.
+prompt_choice_nav() {
+    local allow_back="$1" question="$2"
+    shift 2
+    local raw_choices=("$@")
+    if ui_can_use_raw_keys; then
+        local rc=0 out
+        out=$(_ui_select_menu "$allow_back" "$question" "$question" "${raw_choices[@]}") || rc=$?
+        if (( rc != 3 )); then
+            [[ -n "$out" ]] && printf '%s\n' "$out"
+            return "$rc"
+        fi
+    fi
+    local choices=() item
+    for item in "${raw_choices[@]}"; do
+        choices+=("${item%%|*}")
+    done
+    local default="${choices[0]}"
+    local labels=() choice c lc hint
+    for c in "${choices[@]}"; do
+        if [[ "${c,,}" == "${default,,}" ]]; then
+            labels+=("${c^^}")
+        else
+            labels+=("${c,,}")
+        fi
+    done
+    local labels_joined
+    labels_joined=$(IFS=/; echo "${labels[*]}")
+    hint="[$labels_joined]"
+    if [[ "$allow_back" == "1" ]]; then
+        hint="$hint  (b = back)"
+    fi
+    while true; do
+        choice=$(get_box_input "$question" "$hint") || return 130
+        if [[ -z "$choice" ]]; then
+            echo "${default,,}"
+            return 0
+        fi
+        choice=${choice,,}
+        if [[ "$allow_back" == "1" && ( "$choice" == "b" || "$choice" == "back" ) ]]; then
+            return 2
+        fi
+        # Exact match first.
+        for c in "${choices[@]}"; do
+            lc=${c,,}
+            if [[ "$choice" == "$lc" ]]; then
+                echo "$lc"
+                return 0
+            fi
+        done
+        # Numeric index match (1..N).
+        if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#choices[@]} )); then
+            lc="${choices[$((choice - 1))]}"
+            echo "${lc,,}"
+            return 0
+        fi
+        # Unambiguous prefix / first-letter match.
+        local matches=()
+        for c in "${choices[@]}"; do
+            lc=${c,,}
+            if [[ "$lc" == "$choice"* ]]; then
+                matches+=("$lc")
+            fi
+        done
+        if (( ${#matches[@]} == 1 )); then
+            echo "${matches[0]}"
+            return 0
+        fi
         log_warn "Please answer one of: $labels_joined" >&2
     done
 }

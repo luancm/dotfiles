@@ -69,19 +69,25 @@ if os.environ.get('DOTFILES_TEST_DISPOSABLE') != '1':
 os.chdir(Path.home() / '.dotfiles')
 before = saved_files()
 install = ['bash', '-p', 'install']
-identity = (b'Which identity should integrations use?', b'\n')
-edit = b'Choose optional settings one by one?'
-cancel(install, [identity, (edit, b'y\n'),
-                 (b'global Git config?', b'\n'), (b'skills from ~/.agents?', b'\n'),
-                 (b'create it if missing)?', b'\n'), (b'private dotfiles checkout?', b'y\n'),
-                 (b'~/.ssh/id_ed25519 if missing?', b'\x03')], b'Home setup cancelled.')
-cancel(install, [identity, (edit, b'y\n'), (b'global Git config?', b'\x04')],
+conf_lines = before.get('.config/dotfiles/machine.conf', b'').decode(errors='ignore').splitlines()
+saved_role = any(line.startswith('role=') and line.split('=', 1)[1].strip() for line in conf_lines)
+saved_identity = any(
+    line.startswith('profile=') and line.split('=', 1)[1].strip() in ('work', 'personal')
+    for line in conf_lines
+)
+pre = []
+if not saved_role:
+    pre.append((b'Which machine profile?', b'\r'))
+if not saved_identity:
+    pre.append((b'Which identity should integrations use?', b'\r'))
+checklist = b'Space toggle'
+cancel(install, [*pre, (checklist, b'\x1b[B \x03')], b'Home setup cancelled.')
+cancel(install, [*pre, (checklist, b'\x04')], b'Home setup cancelled.')
+cancel(install, [*pre, (checklist, b'\r'), (b'apply home changes?', b'\x04')],
        b'Home setup cancelled.')
-cancel(install, [identity, (edit, b'\n'), (b'apply home changes?', b'\x04')],
-       b'Home setup cancelled.')
-cancel(install, [identity, (edit, b'\n'), (b'apply home changes?', b'y\n'),
+cancel(install, [*pre, (checklist, b'\r'), (b'apply home changes?', b'y'),
                  (b'Git: What is your author', b'\x04')], b'Home setup cancelled.')
 for key in (b'\x03', b'\x04'):
-    cancel(['bash', 'setup-system', 'install'], [(b'Press Enter to cancel.', key)],
+    cancel(['bash', 'setup-system', 'install'], [(b'Space toggle', key)],
            b'System setup cancelled.')
 assert saved_files() == before

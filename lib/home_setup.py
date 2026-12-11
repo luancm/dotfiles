@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'lib'))
 from home_files import Changes, HomeFiles, NEW_DIRECTORY
 from home_worker import worker
 from ui import create_ui
+from ui.home_review import review_home
 
 
 class HomePlan(NamedTuple):
@@ -197,29 +198,40 @@ def content(files, path):
     return state[2], state[1]
 
 
-def localrc_target(files, path):
-    if path.is_symlink():
-        target = path.resolve(strict=True)
-        if not target.is_relative_to(files.home):
+def localrc_file(changes, path):
+    """Resolve the settings file against any links and files staged by a hook."""
+    target = path
+    state = changes.after(target, directories=True)
+    seen = set()
+    while state and state[0] == 'link':
+        if target in seen:
+            raise ValueError(f'Local settings contain a circular link: {path}')
+        seen.add(target)
+        link = target.parent / state[2]
+        target = link.parent.resolve() / link.name
+        if not target.is_relative_to(changes.files.home):
             raise ValueError(f'Local settings point outside the account home: {path}')
-        return target
-    return path
+        state = changes.after(target, directories=True)
+        if state is None:
+            raise ValueError(f'Local settings link has no target: {path}')
+    return target, state
 
 
 def secure_localrc(changes, source):
     home = changes.files.home
     path = home / '.localrc'
-    for candidate in [path, *sorted(home.glob('.localrc.*'))]:
-        target = localrc_target(changes.files, candidate)
-        if candidate != path and target.is_dir():
-            continue
-        state = changes.after(target)
+    backups = set(home.glob('.localrc.*'))
+    backups.update(p for p in changes.entries if p.parent == home and p.name.startswith('.localrc.'))
+    for candidate in [path, *sorted(backups)]:
+        target, state = localrc_file(changes, candidate)
         if state is None:
             if candidate != path:
                 continue
             data, mode = (source / '.localrc.example').read_bytes(), 0o600
         elif state[0] == 'file':
             _, mode, data = state
+        elif state[0] == 'dir' and candidate != path:
+            continue
         else:
             raise ValueError(f'Expected a local settings file at {target}')
         changes.add(target, ('file', mode & 0o700, data))
@@ -227,21 +239,23 @@ def secure_localrc(changes, source):
 
 def configure(changes, conf, role, identity, choices):
     data, mode = content(changes.files, conf)
+    choices = [choice for choice in choices if not choice.startswith('home_localrc=')]
     managed_keys = tuple((choice.split('=')[0] + '=').encode() for choice in choices)
     lines = [line for line in data.splitlines(keepends=True)
-             if not line.startswith((b'role=', b'profile=', *managed_keys))]
+             if not line.startswith((b'role=', b'profile=', b'home_localrc=', *managed_keys))]
     remaining = b''.join(lines)
     if remaining and not remaining.endswith(b'\n'):
         remaining += b'\n'
     changes.add(conf, ('file', mode, remaining + ('\n'.join([f'profile={identity}', f'role={role}', *choices]) + '\n').encode()))
 
 
-def shell_config(changes, shell, activate):
+def shell_config(changes, shell, activate, *, checkout=None):
+    checkout = ROOT if checkout is None else checkout
     home = changes.files.home
     path = home / '.zshrc'
     state = changes.files.state(path)
     if state and state[0] == 'link':
-        if state[2] != str(ROOT / 'zsh/zshrc.symlink'):
+        if state[2] != str(checkout / 'zsh/zshrc.symlink'):
             raise ValueError(f'Refusing to replace unrelated link {path}')
         data, mode = b'', 0o600
     else:
@@ -257,7 +271,7 @@ def shell_config(changes, shell, activate):
     if shell not in configs:
         raise ValueError(f'Unknown managed shell: {shell}')
     def source_line(config):
-        location = f'$HOME/{ROOT.relative_to(home)}/{config}'
+        location = f'$HOME/{checkout.relative_to(home)}/{config}'
         return f'[ -r "{location}" ] && source "{location}"\n'.encode()
     managed = {marker, legacy, *(source_line(config) for config in configs)}
     kept = b''.join(line for line in data.splitlines(keepends=True) if line not in managed)
@@ -273,19 +287,20 @@ def shell_config(changes, shell, activate):
         changes.add(path, ('file', mode, kept))
 
 
-def links(changes, config, groups, source_root):
+def links(changes, config, groups, source_root, *, checkout=None):
+    checkout = ROOT if checkout is None else checkout
     desired = {}
     for source in tree(source_root / '.config'):
         rel = source.relative_to(source_root / '.config')
         if rel.parts[0] not in groups or '.backup' in source.name:
             continue
-        desired[config / rel] = ('link', 0, str(ROOT / '.config' / rel))
+        desired[config / rel] = ('link', 0, str(checkout / '.config' / rel))
     parents = {parent for dest in desired for parent in dest.parents}
     obsolete_dirs = set()
     # A legacy linker had no manifest. Recognize its exact destination/source
     # pair, including links whose source disappeared during a fast-forward.
     # Only visit folders supplied by the old or incoming repo revision.
-    directories = {p.name for base in (ROOT, source_root) for p in (base / '.config').iterdir()}
+    directories = {p.name for base in (checkout, source_root) for p in (base / '.config').iterdir()}
     for name in sorted(directories):
         directory = config / name
         if directory.is_symlink() or not directory.is_dir():
@@ -296,7 +311,7 @@ def links(changes, config, groups, source_root):
             if not dest.is_symlink() or dest in desired:
                 continue
             rel = dest.relative_to(config)
-            if os.readlink(dest) != str(ROOT / '.config' / rel):
+            if os.readlink(dest) != str(checkout / '.config' / rel):
                 continue
             changes.add(dest, NEW_DIRECTORY if dest in parents else None)
             # Only prune a directory when an incoming leaf needs its place
@@ -322,6 +337,7 @@ def links(changes, config, groups, source_root):
         old = changes.files.state(stub)
         lines = old[2].splitlines() if old and old[0] == 'file' else []
         if b'require("main")' in lines:
+            changes.note_unchanged(stub, 'file')
             return
         autogenerated = any(line.split(b'=', 1)[0].strip() == b'autogenerated' for line in lines if b'=' in line)
         if old and not autogenerated:
@@ -351,6 +367,8 @@ def agent_links(changes, config):
     for dest, source in desired.items():
         if not os.path.lexists(dest):
             changes.add(dest, ('link', 0, str(source)))
+        elif dest.is_symlink() and os.readlink(dest) == str(source):
+            changes.note_unchanged(dest, 'link')
 
 
 def stage_git_settings(changes, stage, env, source, interactive):
@@ -407,8 +425,9 @@ def optional_hook(changes, stage, command, env, public, private, ui=None):
     for name in ('.localrc', '.zshrc', '.gitconfig', '.gitconfig.local'):
         target = home / name
         if name == '.localrc':
-            target = localrc_target(changes.files, target)
-        entry = changes.after(target)
+            _, entry = localrc_file(changes, target)
+        else:
+            entry = changes.after(target)
         if entry and entry[0] == 'file':
             write_stage(work / name, entry)
     # Hooks read the incoming trees. Only their separate scratch home is
@@ -452,12 +471,13 @@ def optional_hook(changes, stage, command, env, public, private, ui=None):
         elif any(os.fsencode(folder) in entry[2] for folder in scratch_dirs):
             raise ValueError(f'Private hook output refers to scratch space: {rel}')
         if rel == Path('.localrc') and entry[0] == 'file':
-            dest = localrc_target(changes.files, dest)
+            dest, _ = localrc_file(changes, dest)
             entry = ('file', entry[1] & 0o700, entry[2])
         old = changes.files.state(dest)
         if old is not None and old != entry and dest not in changes.entries:
             changes.backup(dest, old)
         changes.add(dest, entry)
+    secure_localrc(changes, public.source)
     return True
 
 
@@ -594,6 +614,7 @@ def main():
     ui = create_ui()
     files = HomeFiles(home)
     env = environment(home)
+    env['DOTFILES_HOME_CHECKOUT'] = str(ROOT)
     env['DOTFILES_COMMAND'] = command
     env['DOTFILES_HOME_PLAN_VERSION'] = '1'
     env['DOTFILES_UI'] = ui.style
@@ -602,6 +623,7 @@ def main():
     interactive = (sys.stdin.isatty() and not preview and command == 'install'
                    and not any(a in ('--yes', '-y') for a in worker_args)
                    and not any(env.get(k) == '1' for k in ('DOTFILES_YES', 'DOTFILES_NONINTERACTIVE')))
+    grouped_review = interactive and hasattr(ui, 'review_row')
 
     t_start = time.monotonic()
     warnings = 0
@@ -637,7 +659,8 @@ def main():
             plan = read_home_plan(raw, preview, '--forget-answers' in worker_args)
             actions = plan.actions.split()
             private_active = 'private_hook' in actions
-            ui.plan(plan, private_active=private_active)
+            if not grouped_review:
+                ui.plan(plan, private_active=private_active)
             private = None
             if private_active:
                 private = private_checkout(changes, scratch, env, updating, ui=ui)
@@ -646,16 +669,18 @@ def main():
             links(changes, config, plan.groups.split(), source)
             if 'agents' in actions:
                 agent_links(changes, config)
-            if 'localrc' in actions:
-                secure_localrc(changes, source)
+            secure_localrc(changes, source)
             if plan.reset == '1':
                 changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
-            changes.report(ui=ui, verbose=verbose)
-            if preview:
-                return
-            if not interactive:
-                break
-            answer = ui.confirm_apply(allow_back=True).strip().lower()
+            if grouped_review:
+                answer = review_home(ui, changes, config, plan, private, verbose=verbose)
+            else:
+                changes.report(ui=ui, verbose=verbose)
+                if preview:
+                    return
+                if not interactive:
+                    break
+                answer = ui.confirm_apply(allow_back=True).strip().lower()
             if answer in ('y', 'yes'):
                 break
             if answer in ('b', 'back', 'e', 'edit'):

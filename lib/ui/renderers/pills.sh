@@ -231,14 +231,14 @@ _ui_dim() {
 }
 
 _ui_kv() {
-    local key="$1" val="$2" accent="${3:-}"
+    local key="$1" val="$2" accent="${3:-}" label_width="${4:-22}"
     local vcolor='text' vbold=''
     if [[ -n "$accent" ]]; then
         vcolor="$accent"
         vbold="$UI_BOLD"
     fi
-    printf '  %s  %s%-22s%s %s%s%s%s\n' \
-        "$(_ui_rail)" "$(ui_fg overlay1)" "${key}:" "$UI_RESET" \
+    printf '  %s  %s%-*s%s %s%s%s%s\n' \
+        "$(_ui_rail)" "$(ui_fg overlay1)" "$label_width" "${key}:" "$UI_RESET" \
         "$vbold" "$(ui_fg "$vcolor")" "$val" "$UI_RESET"
 }
 
@@ -650,12 +650,14 @@ _ui_select_menu() {
     done
 }
 
-# Usage: selected=$(_ui_multiselect_menu <allow_back:0|1> <allow_empty:0|1> <title> <summary_label> <item1> [<item2> ...])
+# Usage: selected=$(_ui_multiselect_menu [--review] <allow_back:0|1> <allow_empty:0|1> <title> <summary_label> <item1> [<item2> ...])
 # Each item is "id|state|label|tag" (tag optional; states 1, 0 or disabled).
 # An optional "|group|label|" row folds all remaining items beneath it.
 # Outputs space-separated selected ids on stdout.
 # Returns: 0=confirmed, 2=back (when allow_back=1), 130=cancel/EOF.
 _ui_multiselect_menu() {
+    local review=0
+    if [[ $1 == --review ]]; then review=1; shift; fi
     local allow_back="$1" allow_empty="$2" title="$3" summary_label="$4"
     shift 4
     local raw_items=("$@")
@@ -710,6 +712,7 @@ _ui_multiselect_menu() {
     qbadge_vis=$(( 1 + pill_pad ))
 
     local hint='↑/↓ move · Space toggle · a all/none · Enter confirm'
+    if (( review )); then hint='Enter → Review changes · Space toggle · ↑/↓ move · a all/none'; fi
     if [[ "$allow_back" == "1" ]]; then
         hint+=' · ←/b back'
     fi
@@ -912,7 +915,9 @@ _ui_multiselect_menu() {
                 fi
                 printf '\033[%dA\r\033[J' "$total_lines" >&2
                 local summary_val
-                if (( ${#result[@]} == 0 )); then
+                if (( review )); then
+                    summary_val="${#result[@]} selected"
+                elif (( ${#result[@]} == 0 )); then
                     summary_val='none'
                 elif (( ${#result[@]} <= 5 )); then
                     summary_val="${result[*]}"
@@ -924,7 +929,7 @@ _ui_multiselect_menu() {
                     "$p_sub" "$summary_label" "$UI_RESET" \
                     "$UI_BOLD" "$p_mauve" "$summary_val" "$UI_RESET" >&2
                 _ui_raw_leave
-                printf '%s\n' "${result[*]}"
+                printf '%s\n' "${result[*]-}"
                 return 0
                 ;;
             QUIT)

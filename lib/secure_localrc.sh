@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# ~/.localrc is sourced by every shell and holds machine-only settings, so it
-# must not be readable by other users. Creates it from .localrc.example when
+# ~/.localrc holds settings for this account and is private to its owner.
+# This script creates it from .localrc.example when
 # missing and strips group/other permissions from it and its backups. When
 # ~/.localrc is a link, the file it points to is the one secured.
 set -euo pipefail

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from typing import Any, Iterable, Mapping, Optional, Sequence, TextIO, Tuple
 
+from ui.home_review import show_managed_paths
 from ui.palette import Palette
 
 
@@ -93,13 +94,22 @@ class PlainRenderer:
         for path, (old, new) in entries.items():
             verb = 'Remove' if new is None else 'Create' if old is None else 'Change'
             self.info(f'{verb} ~/{path.relative_to(home)}')
-        if verbose and unchanged_paths:
-            for path in sorted(unchanged_paths):
-                self.info(f'Unchanged ~/{path.relative_to(home)}')
+        show_managed_paths(self, home, unchanged_paths)
 
-    def confirm_apply(self, *, allow_back: bool = True) -> str:
-        prompt = '[ ?? ] Save these choices and apply home changes? [y/N, Enter skips] '
-        return input(prompt)
+    def review_row(self, label: str, value: str) -> None:
+        self.info(f'{label:<20}  {value}')
+
+    def confirm_apply(self, *, allow_back: bool = True, apply_label: str = 'Apply',
+                      allow_details: bool = False) -> str:
+        self.info(f'y = {apply_label}    Enter / n = Exit without applying')
+        shortcuts = []
+        if allow_back:
+            shortcuts.append('b = Edit choices')
+        if allow_details:
+            shortcuts.append('d = Show files')
+        if shortcuts:
+            self.info('    '.join(shortcuts))
+        return input('[ ?? ] Save these choices and apply home changes? [y/N] ')
 
     def footer(
         self,

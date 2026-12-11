@@ -186,7 +186,7 @@ class Changes:
     def __init__(self, files):
         self.files = files
         self.entries = {}
-        self.unchanged = set()
+        self.unchanged = {}  # Path -> kind observed while planning.
 
     def before(self, path, directories=False):
         # A child behind a file or symlink scheduled to become a directory
@@ -197,33 +197,35 @@ class Changes:
                 return None
         return self.files.state(path, directories=directories)
 
-    def after(self, path):
+    def after(self, path, directories=False):
         if path in self.entries:
             return self.entries[path][1]
-        return self.before(path)
+        return self.before(path, directories=directories)
+
+    def note_unchanged(self, path, kind):
+        if path not in self.entries:
+            self.unchanged[path] = kind
 
     def add(self, path, value, directories=False):
         old = self.before(path, directories=directories)
         if old != value:
             self.entries[path] = (old, value)
-            self.unchanged.discard(path)
+            self.unchanged.pop(path, None)
         else:
             self.entries.pop(path, None)
-            self.unchanged.add(path)
+            self.note_unchanged(path, value[0] if value else None)
 
     def report(self, ui=None, *, verbose=False):
-        if ui is not None:
-            ui.changes(
-                self.entries,
-                self.files.home,
-                unchanged_count=len(self.unchanged),
-                unchanged_paths=self.unchanged,
-                verbose=verbose,
-            )
-            return
-        for path, (old, new) in self.entries.items():
-            verb = 'Remove' if new is None else 'Create' if old is None else 'Change'
-            print(f'[ .. ] {verb} ~/{path.relative_to(self.files.home)}', flush=True)
+        if ui is None:
+            from ui import create_ui
+            ui = create_ui('plain')
+        ui.changes(
+            self.entries,
+            self.files.home,
+            unchanged_count=len(self.unchanged),
+            unchanged_paths=self.unchanged,
+            verbose=verbose,
+        )
 
     def backup(self, path, old):
         backup = path.with_name(path.name + '.backup.dotfiles')

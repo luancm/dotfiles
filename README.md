@@ -51,7 +51,7 @@ Use `./setup-system update` for software upgrades. On Arch this can run a full
 
 ## Local config and shortcuts
 
-- The workstation and SSH profiles load machine-specific shell settings from `~/.localrc`. See the [example](.localrc.example).
+- Install and update keep `~/.localrc` and its backups private to your account on every profile. The workstation and SSH profiles load settings from this file. See the [example](.localrc.example).
 - Set global Node and Java versions in the [mise config](.config/mise/config.toml), then run `mise install`.
 - Edit the [Catppuccin templates](themes/) and run `themes/render.sh` with Whiskers installed to regenerate the desktop and CLI colours.
 - The tmux prefix is `Ctrl-a`. See the [tmux shortcuts](.config/tmux/tmux-cheatsheet.html) and [Neovim keys](.config/nvim/CHEATSHEET.md).

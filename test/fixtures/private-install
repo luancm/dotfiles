@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
 # Synthetic smoke hook, invoked only in the disposable account.
 printf fixture > "$HOME/hook-output"
+printf 'saved by hook\n' > "$HOME/.localrc.hook-backup"
+chmod 644 "$HOME/.localrc" "$HOME/.localrc.hook-backup"
 printf changed > /fixture/outside || true

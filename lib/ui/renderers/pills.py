@@ -9,6 +9,7 @@ import sys
 import termios
 from typing import Any, Iterable, List, Mapping, Optional, Sequence, TextIO, Tuple
 
+from ui.home_review import show_managed_paths
 from ui.palette import Palette
 
 _ANSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
@@ -214,6 +215,11 @@ class PillsRenderer:
         k = p.paint(f'{key:<10}', fg='overlay1')
         self._emit(f'  {self._rail()}  {k} {rendered_value}')
 
+    def review_row(self, label: str, value: str) -> None:
+        p = self.palette
+        key = p.paint(f'{label:<20}', fg='text')
+        self._emit(f'  {self._rail()}  {key}  {p.paint(value, fg="subtext0")}')
+
     def plan(self, plan_obj: Any, *, private_active: bool = False) -> None:
         p = self.palette
         tmux_mode = ''
@@ -309,20 +315,7 @@ class PillsRenderer:
                     dest = p.paint(f'~/{rel}', fg='blue')
                 self._emit(f'  {self._rail()}  {tag} {dest}')
 
-        if unchanged_count > 0:
-            if verbose and unchanged_paths:
-                for path in sorted(unchanged_paths):
-                    rel = path.relative_to(home)
-                    self._emit(
-                        f'  {self._rail()}  {p.paint("= Kept  ", fg="overlay0")} '
-                        f'{p.paint(f"~/{rel}", fg="overlay1")}'
-                    )
-            else:
-                noun = 'managed path' if unchanged_count == 1 else 'managed paths'
-                self._emit(
-                    f'  {self._rail()}  {p.paint("·", fg="overlay1")} '
-                    f'{p.paint(f"{unchanged_count} {noun} already up to date", fg="overlay1")}'
-                )
+        show_managed_paths(self, home, unchanged_paths)
 
     def _read_raw_key(self, fd: int) -> str:
         """Read one raw keystroke or arrow escape sequence from TTY fd."""
@@ -372,11 +365,14 @@ class PillsRenderer:
             return 'NO'
         if ch in ('b', 'B'):
             return 'BACK'
+        if ch in ('d', 'D'):
+            return 'DETAILS'
         if ch in ('q', 'Q'):
             return 'CTRL_C'
         return 'OTHER'
 
-    def confirm_apply(self, *, allow_back: bool = True) -> str:
+    def confirm_apply(self, *, allow_back: bool = True, apply_label: str = 'Apply',
+                      allow_details: bool = False) -> str:
         p = self.palette
         stdin_tty = bool(getattr(sys.stdin, 'isatty', lambda: False)())
         out_tty = bool(getattr(self.stream, 'isatty', lambda: False)())
@@ -387,41 +383,41 @@ class PillsRenderer:
             except (OSError, ValueError, termios.error):
                 old_attrs = None
             if old_attrs is not None:
-                return self._confirm_apply_raw(fd, old_attrs, allow_back=allow_back)
+                return self._confirm_apply_raw(fd, old_attrs, allow_back, apply_label, allow_details)
 
         box_w = self._box_width()
         inner_w = box_w - 2
         qbadge = p.pill('?', 'peach', 'crust', bold=True)
         question = p.paint('Save these choices and apply home changes?', fg='text', bold=True)
 
-        opt_y = p.paint('[y]', fg='green', bold=True) + ' ' + p.paint('Apply', fg='text')
-        opt_n = p.paint('[N]', fg='peach', bold=True) + ' ' + p.paint('Skip', fg='subtext0')
-        options = f'{opt_y}   {opt_n}'
+        choices = [f'{p.paint("[y]", fg="green", bold=True)} {apply_label}',
+                   f'{p.paint("[N]", fg="peach", bold=True)} Exit without applying']
         if allow_back:
-            opt_b = p.paint('[b]', fg='lavender', bold=True) + ' ' + p.paint('Edit', fg='text')
-            options += f'   {opt_b}'
+            choices.append(f'{p.paint("[b]", fg="lavender", bold=True)} Edit choices')
+        if allow_details:
+            choices.append(f'{p.paint("[d]", fg="blue", bold=True)} Show files')
 
         line1 = f' {qbadge} {question}'
         hint_r = p.paint('Enter skips', fg='overlay1')
         if _visible_len(line1) + 2 + _visible_len(hint_r) <= inner_w - 1:
             line1 = self._split_line(line1, hint_r, width=inner_w - 1)
-        line2 = f'     {options}'
-
         self._emit('')
         self._emit(self._box_top(box_w))
         self._emit(self._box_row(line1, box_w))
-        self._emit(self._box_row(line2, box_w))
+        for choice in choices:
+            self._emit(self._box_row(f'  {choice}', box_w))
         self._emit(self._box_bottom(box_w))
         return input('  ' + p.paint('❯ ', fg='peach', bold=True))
 
-    def _confirm_apply_raw(self, fd: int, old_attrs: list, *, allow_back: bool = True) -> str:
+    def _confirm_apply_raw(self, fd: int, old_attrs: list, allow_back: bool,
+                           apply_label: str, allow_details: bool) -> str:
         p = self.palette
         options: List[Tuple[str, str, str]] = [
-            ('n', 'Skip', 'peach'),
-            ('y', 'Apply', 'green'),
+            ('n', 'Exit without applying', 'peach'),
+            ('y', apply_label, 'green'),
         ]
         if allow_back:
-            options.append(('b', '← Edit', 'lavender'))
+            options.append(('b', 'Edit choices', 'lavender'))
 
         box_w = self._box_width()
         inner_w = box_w - 2
@@ -429,15 +425,17 @@ class PillsRenderer:
         question_raw = 'Save these choices and apply home changes?'
         max_q = max(16, inner_w - _visible_len(qbadge) - 4)
         question = p.paint(_truncate(question_raw, max_q), fg='text', bold=True)
-        skip_hint = p.paint('Enter skips', fg='overlay1')
-        nav_hint = p.paint('←/→ · Enter', fg='overlay0')
+        hint = '←/→ select · Enter confirm'
+        if allow_details:
+            hint = 'd Show files · ' + hint
+        nav_hint = p.paint(_truncate(hint, inner_w - 3), fg='subtext0')
 
         idx = 0
         drawn = False
-        total_lines = 4
+        total_lines = 0
 
         def draw() -> None:
-            nonlocal drawn
+            nonlocal drawn, total_lines
             buf = []
             if drawn:
                 buf.append(f'\033[{total_lines}A\r')
@@ -445,22 +443,25 @@ class PillsRenderer:
                 buf.append('\n')
 
             l1 = f' {qbadge} {question}'
-            if _visible_len(l1) + 2 + _visible_len(skip_hint) <= inner_w - 1:
-                l1 = self._split_line(l1, skip_hint, width=inner_w - 1)
-
-            parts = []
+            lines = []
+            row = ''
             for i, (_code, label, color) in enumerate(options):
                 if i == idx:
-                    parts.append(p.pill(label, color, 'crust', bold=True))
+                    button = p.pill(label, color, 'crust', bold=True)
                 else:
-                    parts.append(p.pill(label, 'surface0', 'subtext0', bold=False))
-            l2 = '     ' + '  '.join(parts)
-            if _visible_len(l2) + 2 + _visible_len(nav_hint) <= inner_w - 1:
-                l2 = self._split_line(l2, nav_hint, width=inner_w - 1)
+                    button = p.pill(label, 'surface0', 'subtext0', bold=False)
+                if row and _visible_len(row) + 2 + _visible_len(button) >= inner_w:
+                    lines.append(row)
+                    row = ''
+                row = f'{row}  {button}' if row else f' {button}'
+            lines.append(row)
+            lines.append(' ' + nav_hint)
+            total_lines = len(lines) + 3
 
             buf.append(f'\033[2K{self._box_top(box_w)}\n')
             buf.append(f'\033[2K{self._box_row(l1, box_w)}\n')
-            buf.append(f'\033[2K{self._box_row(l2, box_w)}\n')
+            for line in lines:
+                buf.append(f'\033[2K{self._box_row(line, box_w)}\n')
             buf.append(f'\033[2K{self._box_bottom(box_w)}\n')
             self.stream.write(''.join(buf))
             self.stream.flush()
@@ -470,11 +471,11 @@ class PillsRenderer:
             self.stream.write(f'\033[{total_lines}A\r\033[J')
             if code == 'y':
                 tick = p.paint('✓', fg='green', bold=True)
-                self.stream.write(f'  {self._rail()}  {tick} {p.paint("Apply to $HOME", fg="text", bold=True)}\n')
+                self.stream.write(f'  {self._rail()}  {tick} {p.paint(apply_label, fg="text", bold=True)}\n')
             elif code == 'b':
                 self.stream.write(f'  {self._rail()}  {p.paint("← Edit choices", fg="lavender", bold=True)}\n')
-            else:
-                self.stream.write(f'  {self._rail()}  {p.paint("· Skip", fg="subtext0")}\n')
+            elif code == 'n':
+                self.stream.write(f'  {self._rail()}  {p.paint("Exit without applying", fg="subtext0")}\n')
             self.stream.flush()
             return code
 
@@ -508,6 +509,8 @@ class PillsRenderer:
                     return finish('n')
                 elif key == 'BACK' and allow_back:
                     return finish('b')
+                elif key == 'DETAILS' and allow_details:
+                    return finish('d')
                 elif key == 'CTRL_C':
                     raise KeyboardInterrupt
                 elif key == 'EOF':

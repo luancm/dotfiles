@@ -4,8 +4,8 @@
 # NOT be tracked in the dotfiles repo: machine-specific PATH entries,
 # work-only env vars, host-specific aliases.
 #
-# ./install creates it from this example; ./install and ./update keep it
-# private (chmod go-rwx) because it is sourced by every shell.
+# Install and update create this file if missing and keep it and its backups
+# private to your account on every profile.
 
 # --- SSH agent ---
 # eval "$(ssh-agent)"

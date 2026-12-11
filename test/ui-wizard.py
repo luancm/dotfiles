@@ -216,7 +216,7 @@ class PaletteAndRendererTests(unittest.TestCase):
             'Machine role: mac-work\ntmux startup: manual\nHome settings for install and update:\n  yes  Apply dotfiles aliases',
             'mac-work', 'work', 'zsh/profiles/mac-work.zsh', '1', '0', '0',
             'git localrc private_hook', 'atuin ghostty mise nvim themes',
-            'home_git=yes home_localrc=yes home_private_hook=yes home_ssh_key=no',
+            'home_git=yes home_private_hook=yes home_ssh_key=no',
         )
         ui.plan(plan, private_active=True)
         home = Path('/tmp/fake-home')
@@ -227,9 +227,6 @@ class PaletteAndRendererTests(unittest.TestCase):
                 home / '.old': (('file', 0o600, b'a'), None),
             },
             home,
-            unchanged_count=4,
-            unchanged_paths=[home / '.kept'],
-            verbose=False,
         )
         ui.footer(
             'Home setup complete',
@@ -252,7 +249,6 @@ class PaletteAndRendererTests(unittest.TestCase):
         self.assertIn('+ Create', rendered)
         self.assertIn('~ Change', rendered)
         self.assertIn('- Remove', rendered)
-        self.assertIn('4 managed paths already up to date', rendered)
         self.assertIn('3 applied', rendered)
         self.assertIn('+private', rendered)
         self.assertIn('in 0.42s', rendered)
@@ -262,8 +258,99 @@ class PaletteAndRendererTests(unittest.TestCase):
         ui = create_ui('nonexistent_style', stream=out, env={})
         self.assertEqual(ui.style, 'plain')
 
+    def test_managed_paths_are_visible_and_labeled_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            settings = home / '.localrc'
+            settings.write_text('# settings\n', encoding='utf-8')
+            linked = home / '.config' / 'atuin' / 'config.toml'
+            linked.parent.mkdir(parents=True)
+            linked.symlink_to(settings)
+            files = HomeFiles(home)
+            self.addCleanup(os.close, files.fd)
+            changes = Changes(files)
+            for path in (linked, settings):
+                changes.add(path, files.state(path))
+            changes.add(home / '.pending', ('file', 0o600, b'new'))
+            plan = home_setup.HomePlan('', 'kali-study', 'personal', 'zsh/profiles/kali-study.zsh',
+                                       '1', '0', '0', '', 'atuin', '')
+
+            for style in ('plain', 'pills'):
+                for mode in ('report', 'show files', 'verbose'):
+                    with self.subTest(style=style, mode=mode):
+                        out = FakeStream(False)
+                        ui = create_ui(style, stream=out, env={'TERM': 'xterm-256color'})
+                        if mode == 'report':
+                            changes.report(ui=ui)
+                        else:
+                            answers = ['d', 'n'] if mode == 'show files' else ['n']
+                            with patch('builtins.input', side_effect=answers):
+                                home_setup.review_home(ui, changes, home / '.config', plan, None,
+                                                       verbose=(mode == 'verbose'))
+                            self.assertIn('1 planned file change', out.getvalue())
+                            self.assertIn('Apply 1 file change', out.getvalue())
+                        rendered = out.getvalue()
+                        before_prompt = rendered.split('Apply 1 file change', 1)[0]
+                        for label, status in (('~/.config/atuin/config.toml', 'Already linked'),
+                                              ('~/.localrc', 'Up to date')):
+                            rows = [line for line in rendered.splitlines() if label in line]
+                            self.assertEqual(len(rows), 1, (label, rows))
+                            self.assertIn(rows[0], before_prompt)
+                            self.assertIn(status, rows[0])
+
 
 class ShellConfigProfileTests(unittest.TestCase):
+    def test_opening_preview_matches_the_shell_and_link_plan_without_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            checkout = home / '.dotfiles'
+            config = home / 'xdg'
+            source = checkout / '.config/nvim/init.lua'
+            source.parent.mkdir(parents=True)
+            source.touch()
+            toml = checkout / 'zsh/starship/starship.toml'
+            toml.parent.mkdir(parents=True)
+            toml.touch()
+            (checkout / '.localrc.example').write_bytes(b'# personal settings\n')
+            shell = 'zsh/profiles/kali-study.zsh'
+
+            def preview(missing=''):
+                out = subprocess.check_output(
+                    [sys.executable, '-IB', str(ROOT / 'lib/home_preview.py'),
+                     '--shell', shell, '--starship', '' if missing else '/usr/bin/starship',
+                     '--missing', missing, '--tmux', 'manual', '--groups', 'nvim'],
+                    env={**os.environ, 'HOME': str(home), 'XDG_CONFIG_HOME': str(config),
+                         'DOTFILES_HOME_CHECKOUT': str(checkout)}, text=True,
+                )
+                return dict(line.split('\t', 1) for line in out.splitlines())
+
+            initial = preview()
+            self.assertEqual(initial['Summary'], '3 profile file changes')
+            self.assertEqual(initial['Starship'], 'Installed at /usr/bin/starship')
+            self.assertIn('Will enable', initial['Zsh startup'])
+            self.assertEqual(initial['Prompt config'], '~/.dotfiles/zsh/starship/starship.toml')
+            self.assertEqual(initial['Neovim'], '1 file to link')
+            self.assertEqual(list(home.iterdir()), [checkout])
+
+            files = HomeFiles(home)
+            try:
+                changes = Changes(files)
+                home_setup.shell_config(changes, shell, True, checkout=checkout)
+                home_setup.links(changes, config, ['nvim'], checkout, checkout=checkout)
+                home_setup.secure_localrc(changes, checkout)
+                changes.apply()
+            finally:
+                os.close(files.fd)
+            current = preview()
+            self.assertEqual(current['Summary'], '0 profile file changes')
+            self.assertIn('Already configured', current['Zsh startup'])
+            self.assertEqual(current['Neovim'], 'Up to date')
+            self.assertIn('~/.localrc', current['Local settings'])
+            skipped = preview('starship')
+            self.assertEqual(skipped['Summary'], '1 profile file change')
+            self.assertIn('missing starship', skipped['Zsh startup'])
+            self.assertIn(shell, (home / '.zshrc').read_text())
+
     def test_shell_config_supports_headless_ssh_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
@@ -393,9 +480,8 @@ class InstallWizardPtyTests(unittest.TestCase):
                 (b'Space toggle', b'b'),
                 # Step 2 -> Enter keeps personal
                 (b'Which identity should integrations use?', b'\r'),
-                # Step 3 -> headless-ssh actions: [git(on), localrc(on), private_hook(off), ssh_key(off)]
-                # Space unchecks git, j j moves to private_hook, Space checks private_hook, Enter confirms
-                (b'Space toggle', b' jj \r'),
+                # Uncheck Git and check the next option, the private hook.
+                (b'Space toggle', b' j \r'),
             ]
             code, transcript, stdout_raw = run_pty(
                 ['bash', str(ROOT / 'lib/install-home.sh')],
@@ -411,13 +497,18 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertEqual(plan.shell, 'zsh/profiles/headless-ssh.zsh')
             self.assertEqual(plan.groups, 'atuin nvim themes tmux')
             self.assertIn('localrc', plan.actions.split())
+            self.assertNotIn('home_localrc=', plan.choices)
             self.assertIn('private_hook', plan.actions.split())
             self.assertNotIn('git', plan.actions.split())
             self.assertNotIn('ssh_key', plan.actions.split())
             # Collapsed summary lines rendered on stderr & cursor restored.
             self.assertIn(b'Profile:', transcript)
             self.assertIn(b'Identity:', transcript)
-            self.assertIn(b'Home actions:', transcript)
+            self.assertLess(transcript.index(b'Included with headless-ssh'),
+                            transcript.index('Enter → Review changes'.encode()))
+            self.assertIn(b'Optional actions:', transcript)
+            self.assertIn(b'1 selected', transcript)
+            self.assertNotIn(b'private_hook', transcript)
             self.assertIn(b'\x1b[?25h', transcript)
             # Zero writes to HOME by lib/install-home.sh.
             self.assertEqual(list(home.iterdir()), [])
@@ -466,8 +557,8 @@ class InstallWizardPtyTests(unittest.TestCase):
                 (b'Which machine profile?', b'\x1b[A\r'),
                 # Step 2: Down (work) + Enter
                 (b'Which identity should integrations use?', b'\x1b[B\r'),
-                # Step 3: Space toggles localrc off, Down + Space toggles private_hook on, Enter
-                (b'Space toggle', b' \x1b[B \r'),
+                # The private hook is the first of two optional actions on Kali.
+                (b'Space toggle', b' \r'),
             ]
             code, transcript, stdout_raw = run_pty(
                 [sys.executable, '-IB', '-c', runner],
@@ -480,7 +571,9 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertEqual(plan.role, 'cyber-study-lab')
             self.assertEqual(plan.identity, 'work')
             self.assertIn('private_hook', plan.actions.split())
-            self.assertNotIn('localrc', plan.actions.split())
+            self.assertIn('localrc', plan.actions.split())
+            self.assertNotIn('ssh_key', plan.actions.split())
+            self.assertNotIn('home_localrc=', plan.choices)
             self.assertEqual(list(home.iterdir()), [])
 
     def test_install_home_resume_from_preview_back(self):
@@ -490,7 +583,7 @@ class InstallWizardPtyTests(unittest.TestCase):
                 'DOTFILES_WIZARD_RESUME': '1',
                 'DOTFILES_SEED_ROLE': 'headless-ssh',
                 'DOTFILES_SEED_IDENTITY': 'work',
-                'DOTFILES_SEED_CHOICES': 'home_git=yes home_localrc=yes home_private_hook=yes home_ssh_key=no',
+                'DOTFILES_SEED_CHOICES': 'home_git=yes home_localrc=no home_private_hook=yes home_ssh_key=no',
                 'DOTFILES_START_STEP': '3',
             })
             steps = [
@@ -512,6 +605,8 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertEqual(plan.role, 'headless-ssh')
             self.assertEqual(plan.identity, 'personal')
             self.assertIn('private_hook', plan.actions.split())
+            self.assertIn('localrc', plan.actions.split())
+            self.assertNotIn('home_localrc=', plan.choices)
             self.assertEqual(list(home.iterdir()), [])
 
     def test_install_home_plain_fallback_still_works(self):
@@ -529,7 +624,9 @@ class InstallWizardPtyTests(unittest.TestCase):
                 capture_stdout_pipe=True,
             )
             self.assertEqual(code, 0, transcript.decode(errors='replace'))
+            self.assertNotIn(b'Let only me read and edit my shell settings file', transcript)
             plan = home_setup.read_home_plan(stdout_raw, preview=False, reset=False)
+            self.assertNotIn('home_localrc=', plan.choices)
             self.assertEqual(plan.role, 'headless-ssh')
             self.assertEqual(plan.identity, 'personal')
             self.assertEqual(list(home.iterdir()), [])
@@ -573,14 +670,14 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertNotIn(b'Classic OS-adaptive profile', transcript)
 
     def test_install_home_sticky_saved_role_and_identity_skip_steps_and_block_back(self):
-        """Saved role= and profile= in machine.conf skip Steps 1 & 2, start at Home actions, and block back."""
+        """Saved role and identity go directly to the profile overview and optional actions."""
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
             conf_dir = home / '.config/dotfiles'
             conf_dir.mkdir(parents=True)
             (conf_dir / 'machine.conf').write_text('profile=work\nrole=mac-work\n', encoding='utf-8')
             steps = [
-                # Starts directly at Home actions; Left arrow & 'b' are ignored (no prior step), then Enter keeps defaults.
+                # With no prior step, Left and 'b' are ignored. Enter reviews the defaults.
                 (b'Space toggle', b'\x1b[Db\r'),
             ]
             code, transcript, stdout_raw = run_pty(
@@ -595,7 +692,7 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertEqual(plan.identity, 'work')
             self.assertNotIn(b'Which machine profile?', transcript)
             self.assertNotIn(b'Which identity should integrations use?', transcript)
-            self.assertIn(b'1. Home actions', transcript)
+            self.assertIn(b'1. Optional actions', transcript)
 
             # Unclassified identity (profile=unknown) still prompts Step 2 while skipping saved Step 1.
             (conf_dir / 'machine.conf').write_text('profile=unknown\nrole=mac-work\n', encoding='utf-8')
@@ -616,7 +713,7 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertEqual(plan2.identity, 'work')
             self.assertNotIn(b'Which machine profile?', transcript2)
             self.assertIn(b'1. Identity', transcript2)
-            self.assertIn(b'2. Home actions', transcript2)
+            self.assertIn(b'2. Optional actions', transcript2)
 
     def test_install_home_change_profile_and_change_identity_flags(self):
         """--change-profile/--change-identity re-open their respective steps; --role/--identity skip them."""
@@ -645,7 +742,7 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertIn(b'Classic OS-adaptive profile', transcript)
             self.assertNotIn(b'Which identity should integrations use?', transcript)
             self.assertIn(b'1. Profile', transcript)
-            self.assertIn(b'2. Home actions', transcript)
+            self.assertIn(b'2. Optional actions', transcript)
 
             # --change-identity skips saved Step 1 and re-opens Step 2 (marking saved personal as current).
             steps_id = [
@@ -846,9 +943,11 @@ with patch.object(home_setup, 'ROOT', fake_root), \\
                 (b'Which machine profile?', b'\x1b[A\r'),
                 # Step 2: Down (work) + Enter
                 (b'Which identity should integrations use?', b'\x1b[B\r'),
-                # Step 3: Enter keeps defaults (localrc=yes, private_hook=no, ssh_key=no)
+                # Step 3: Enter keeps the private hook and SSH key disabled.
                 (b'Space toggle', b'\r'),
-                # Step 4 Preview: Right, Right -> ← Edit choices + Enter
+                # Inspect the real paths, then return to the optional settings.
+                (b'Save these choices and apply home changes?', b'd'),
+                (b'~/.config/nvim/init.lua', b''),
                 (b'Save these choices and apply home changes?', b'\x1b[C\x1b[C\r'),
                 # Back at Step 3: Left -> Step 2
                 (b'Space toggle', b'\x1b[D'),
@@ -867,7 +966,11 @@ with patch.object(home_setup, 'ROOT', fake_root), \\
             )
             self.assertEqual(code, 0, transcript.decode(errors='replace'))
             self.assertIn(b'Home setup complete', transcript)
+            self.assertIn(b'(0/2 selected)', transcript)
             self.assertIn(b'4 applied', transcript)
+            self.assertIn(b'3 profile file changes', transcript)
+            self.assertIn(b'Apply 4 file changes', transcript)
+            self.assertIn(b'Exit without applying', transcript)
             self.assertTrue((home / '.config/nvim/init.lua').is_symlink())
             conf = (home / '.config/dotfiles/machine.conf').read_text(encoding='utf-8')
             self.assertIn('role=cyber-study-lab', conf)
@@ -889,6 +992,11 @@ with patch.object(home_setup, 'ROOT', fake_root), \\
             self.assertIn(b'personal', transcript_rerun)
             self.assertNotIn(b'Which machine profile?', transcript_rerun)
             self.assertNotIn(b'Which identity should integrations use?', transcript_rerun)
+            self.assertIn(b'0 planned file changes', transcript_rerun)
+            self.assertIn(b'~/.config/nvim/init.lua', transcript_rerun)
+            self.assertIn(b'Already linked', transcript_rerun)
+            self.assertIn(b'Finish setup', transcript_rerun)
+            self.assertNotIn(b'd Show files', transcript_rerun)
 
     def test_full_install_wizard_ctrl_c_at_preview_exits_130_with_zero_writes(self):
         """Ctrl+C and EOF at Step 4 Preview exit 130 and leave $HOME untouched."""
@@ -988,7 +1096,7 @@ class HomeSetupPreviewEditLoopTests(unittest.TestCase):
             plan2 = (
                 'Machine role: cyber-study-lab\n\x00'
                 'cyber-study-lab\x00personal\x00zsh/profiles/kali-study.zsh\x001\x000\x000\x00'
-                'localrc\x00\x00home_localrc=yes home_private_hook=no home_ssh_key=no\x00'
+                '\x00\x00home_localrc=no home_private_hook=no home_ssh_key=no\x00'
             ).encode()
 
             seen_envs = []
@@ -1023,7 +1131,9 @@ class HomeSetupPreviewEditLoopTests(unittest.TestCase):
             self.assertEqual(seen_envs[1].get('DOTFILES_START_STEP'), '3')
             # The first plan's nvim link was discarded; only cyber-study-lab was applied.
             self.assertFalse((home / '.config/nvim/init.lua').exists())
+            self.assertEqual((home / '.localrc').read_bytes(), b'# example\n')
             conf = (home / '.config/dotfiles/machine.conf').read_text(encoding='utf-8')
+            self.assertNotIn('home_localrc=', conf)
             self.assertIn('role=cyber-study-lab', conf)
             self.assertIn('profile=personal', conf)
 

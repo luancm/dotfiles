@@ -77,7 +77,6 @@ done
 declare -A label=(
     [git]='Apply dotfiles aliases and defaults to your global Git config'
     [agents]='Link agent instructions and skills from ~/.agents'
-    [localrc]='Keep ~/.localrc and backups private (create it if missing)'
     [private_hook]='Run install/update scripts from your private dotfiles checkout'
     [ssh_key]='Create an SSH key pair at ~/.ssh/id_ed25519 if missing'
 )
@@ -136,6 +135,37 @@ render_profile_catalog() {
     done
 }
 
+render_home_overview() {
+    local tool executable starship='' rows key value detail='' accent
+    local missing=()
+    for tool in "${role_required[@]}"; do
+        if executable=$(role_tool_path "$tool"); then
+            if [[ $tool == starship ]]; then starship=$executable; fi
+        else
+            missing+=("$tool")
+        fi
+    done
+    rows=$(/usr/bin/python3 -IB "$DOTFILES/lib/home_preview.py" \
+        --shell "$role_shell" --starship "$starship" --missing "${missing[*]-}" --tmux "$role_tmux" \
+        --groups "${role_configs[@]}") || return 1
+    IFS=$'\t' read -r key value <<< "$rows"
+    if [[ $key == Summary ]]; then detail=$value; fi
+    ui_phase "Included with $role" mauve "$detail"
+    while IFS=$'\t' read -r key value; do
+        if [[ $key == Summary ]]; then
+            if [[ ${UI_STYLE:-plain} == plain ]]; then ui_dim "$value"; fi
+        else
+            accent=''
+            if [[ $key == Starship ]]; then
+                if [[ -n $starship ]]; then accent=green; else accent=yellow; fi
+            elif [[ $key == 'Zsh startup' ]] && (( ${#missing[@]} )); then
+                accent=yellow
+            fi
+            ui_kv "$key" "$value" "$accent" 14
+        fi
+    done <<< "$rows"
+}
+
 load_machine_role "$role" "$identity"
 
 show_profile_step=1
@@ -166,7 +196,7 @@ _render_step_trail() {
         if (( active_step == 2 )); then active_pos=$pos; fi
     fi
     pos=$((pos + 1))
-    labels+=("${pos}. Home actions")
+    labels+=("${pos}. Optional actions")
     if (( active_step == 3 )); then active_pos=$pos; fi
     ui_trail "$active_pos" "${labels[@]}" >&2
 }
@@ -278,24 +308,24 @@ if (( !preview )) && ! dotfiles_noninteractive && [[ ${DOTFILES_COMMAND:-install
                 ;;
             3)
                 load_machine_role "$role" "$identity"
-                available=("${role_home_actions[@]}" private_hook ssh_key)
-                for action in "${available[@]}"; do
+                for action in "${role_home_actions[@]}"; do
                     action_val[$action]="$(resolve_action_default "$action")"
                 done
                 _render_step_trail 3
+                render_home_overview >&2
                 allow_back_step3=1
                 if (( !show_profile_step && !show_identity_step )); then
                     allow_back_step3=0
                 fi
                 if ui_can_use_raw_keys; then
                     ms_items=()
-                    for action in "${available[@]}"; do
+                    for action in "${role_home_actions[@]}"; do
                         st=0
                         [[ "${action_val[$action]}" == "yes" ]] && st=1
                         ms_items+=("${action}|${st}|${label[$action]}")
                     done
                     rc=0
-                    picked=$(ui_multiselect_menu "$allow_back_step3" 1 "Home actions ($role · $identity)" 'Home actions' "${ms_items[@]}") || rc=$?
+                    picked=$(ui_multiselect_menu --review "$allow_back_step3" 1 'Optional actions' 'Optional actions' "${ms_items[@]}") || rc=$?
                     case "$rc" in
                         130) exit 130 ;;
                         2)
@@ -307,25 +337,29 @@ if (( !preview )) && ! dotfiles_noninteractive && [[ ${DOTFILES_COMMAND:-install
                             fi
                             continue ;;
                         0)
-                            for action in "${available[@]}"; do
+                            for action in "${role_home_actions[@]}"; do
                                 action_val[$action]=no
                             done
-                            chosen_actions=()
                             if [[ -n "$picked" ]]; then
                                 read -ra chosen_actions <<< "$picked"
+                                for chosen_action in "${chosen_actions[@]}"; do
+                                    action_val[$chosen_action]=yes
+                                done
                             fi
-                            for chosen_action in "${chosen_actions[@]}"; do
-                                action_val[$chosen_action]=yes
-                            done
                             step=4 ;;
                     esac
                 else
-                    ui_phase 'Home actions' teal "$role · $identity" >&2
-                    for action in "${available[@]}"; do
+                    ui_phase 'Optional actions' teal >&2
+                    for action in "${role_home_actions[@]}"; do
                         ui_dim "  [${action_val[$action]}]  ${label[$action]}" >&2
                     done
                     edit_default='n'
-                    if (( resuming )); then edit_default='y'; fi
+                    if (( resuming )); then
+                        edit_default='y'
+                        ui_dim 'Choose n to review changes.' >&2
+                    else
+                        ui_dim 'Press Enter to review changes.' >&2
+                    fi
                     rc=0
                     prompt_confirmation_nav "$allow_back_step3" 'Choose optional settings one by one?' "$edit_default" || rc=$?
                     case "$rc" in
@@ -343,8 +377,8 @@ if (( !preview )) && ! dotfiles_noninteractive && [[ ${DOTFILES_COMMAND:-install
                         0)
                             idx=0
                             went_back_to_step3=0
-                            while (( idx < ${#available[@]} )); do
-                                action="${available[$idx]}"
+                            while (( idx < ${#role_home_actions[@]} )); do
+                                action="${role_home_actions[$idx]}"
                                 cur="${action_val[$action]}"
                                 sub_rc=0
                                 prompt_confirmation_nav 1 "${label[$action]}?" "${cur:0:1}" || sub_rc=$?
@@ -378,11 +412,11 @@ if (( !preview )) && ! dotfiles_noninteractive && [[ ${DOTFILES_COMMAND:-install
 fi
 
 load_machine_role "$role" "$identity"
-available=("${role_home_actions[@]}" private_hook ssh_key)
-selected=()
+# Older v1 publishers use this action token to secure the file on update.
+selected=(localrc)
 summary=()
 choices=()
-for action in "${available[@]}"; do
+for action in "${role_home_actions[@]}"; do
     value="$(resolve_action_default "$action")"
     summary+=("  $value  ${label[$action]}")
     choices+=("home_$action=$value")
@@ -390,7 +424,8 @@ for action in "${available[@]}"; do
 done
 
 preview_machine_role "$role" "$identity" home
-printf 'Home settings for install and update:\n'
+printf 'Only your account can access ~/.localrc and its backups after setup.\n'
+printf 'Optional actions for install and update:\n'
 printf '%s\n' "${summary[@]}"
 if (( FORGET_ANSWERS )); then log_info "Clear saved installer answers on apply: $(install_answers_path)" >&2; fi
 activate=1

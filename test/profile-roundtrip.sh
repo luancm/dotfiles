@@ -78,7 +78,7 @@ for distro in kali arch; do
     run git config --file author.inc user.name Fixture
     run git config --file author.inc user.signingkey /home/dev/.ssh/fixture.pub
     run bash -c 'mkdir -p ~/.config/git; touch ~/.config/git/allowed_signers'
-    run bash -c 'echo local-setting > settings; ln -s settings .localrc; cp settings .localrc.backup; chmod 644 settings .localrc.backup'
+    run bash -c 'echo local-setting > settings; ln -s settings .localrc; echo old-setting > .localrc.backup; chmod 644 settings .localrc.backup'
   fi
   role=personal-arch; [[ $distro != kali ]] || role=kali-study
   if [[ $distro == arch ]]; then run bash /remote/test/arch-system-update.sh; fi
@@ -108,11 +108,11 @@ for distro in kali arch; do
     run .dotfiles/install --preview --role kali-study > "$fixture/preview"
     grep -Fq '[ .. ] System packages: curl openssh zsh neovim ripgrep fd fzf zoxide tmux' "$fixture/preview"
     if grep -v '^\[ \.\. \] ' "$fixture/preview"; then exit 1; fi
-    run bash -c 'printf "kali-study\ny\n\n\n\nn\n" | script -qec "DOTFILES_UI=plain .dotfiles/install" /dev/null' > "$fixture/menu"
+    run bash -c 'printf "kali-study\ny\n\n\nn\n" | script -qec "DOTFILES_UI=plain .dotfiles/install" /dev/null' > "$fixture/menu"
     grep -Fq 'Create an SSH key pair at ~/.ssh/id_ed25519 if missing?' "$fixture/menu"
     grep -Fq 'Run install/update scripts from your private dotfiles checkout?' "$fixture/menu"
     grep -Fq 'Save these choices and apply home changes?' "$fixture/menu"
-    grep -Eq 'tmux startup:.*manual' "$fixture/menu"
+    grep -Eq 'tmux:.*manual startup' "$fixture/menu"
     grep -Fq 'Setup skipped. No changes applied.' "$fixture/menu"
     run bash -c 'printf "kali-study\n\n\n" | script -qec "DOTFILES_UI=plain bash -p .dotfiles/install" /dev/null' > "$fixture/enter"
     grep -Fq 'Setup skipped. No changes applied.' "$fixture/enter"
@@ -136,7 +136,10 @@ for distro in kali arch; do
     run bash -c '[[ $(< .config/dotfiles/machine.conf) == profile=personal ]]'
     if [[ $(run ls -A .config/nvim) != init.lua ]]; then echo 'FAIL: partial backup remained after failed install'; exit 1; fi
     run mv .config/nvim/init.lua original-init
+    run bash -c 'echo home_localrc=no >> .config/dotfiles/machine.conf'
     run bash -c 'printf "\n\ny\nfixture@example.invalid\n" | script -qec "DOTFILES_UI=plain .dotfiles/install" /dev/null' > "$fixture/arch-install"
+    run bash -c '! grep -q "^home_localrc=" .config/dotfiles/machine.conf'
+    run bash -c '[[ -L .localrc && $(<settings) == local-setting && $(<.localrc.backup) == old-setting && $(stat -c %a settings) == 600 && $(stat -c %a .localrc.backup) == 600 ]]'
     run bash -c '[[ $(git config --global --get user.email) == fixture@example.invalid ]]'
     grep -Fq 'Preparing your Git aliases and defaults...' "$fixture/arch-install"
     grep -Fq 'Applying changes to your home directory...' "$fixture/arch-install"
@@ -153,7 +156,6 @@ for distro in kali arch; do
     run bash -c '[[ $(git config --global --includes user.name) == Fixture ]] && ! git config --global --no-includes --get user.name'
     run bash -c '[[ $(git config --global commit.gpgsign) == true && $(git config --global tag.gpgsign) == true ]]'
     run bash -c '[[ $(git config --global gpg.ssh.allowedSignersFile) == "~/.config/git/allowed_signers" ]]'
-    run bash -c '[[ -L .localrc && $(cat .localrc) == local-setting && $(stat -c %a settings) == 600 && $(stat -c %a .localrc.backup) == 600 ]]'
   fi
 done
 printf "\nbindkey '^Xq' backward-word\n" >> "$fixture/remote/zsh/base_keybinds.zsh"
@@ -187,9 +189,13 @@ for distro in kali arch; do
     run grep -Fxq old ".dotfiles/$settings/expand"
     run grep -Fxq old ".dotfiles/$settings/compact/sub/value"
     run git -C .dotfiles diff --quiet "$before"
-    run bash -c 'echo user-setting > .localrc; cp .localrc .localrc.backup; chmod 644 .localrc .localrc.backup'
+    run bash -c 'echo home_localrc=no >> .config/dotfiles/machine.conf; echo user-setting > .localrc; echo earlier-setting > .localrc.backup; chmod 644 .localrc .localrc.backup'
   fi
   audit_home .dotfiles/update --yes
+  run bash -c '! grep -q "^home_localrc=" .config/dotfiles/machine.conf'
+  if [[ $distro == kali ]]; then
+    run bash -c '[[ $(<.localrc) == user-setting && $(<.localrc.backup) == earlier-setting && $(stat -c %a .localrc) == 600 && $(stat -c %a .localrc.backup) == 600 ]]'
+  fi
   run .dotfiles/update --yes
   run bash -c '[[ $(git -C ~/.dotfiles rev-parse HEAD) == $(git -C /remote rev-parse HEAD) ]]'
   run grep -Fxq expanded ".dotfiles/$settings/expand/sub/value"
@@ -218,7 +224,6 @@ TMUX
     run env SSH_TTY=/dev/pts/fixture timeout 30 script -qec 'stty rows 30 cols 100; exec zsh -lic "exit 0"' /dev/null </dev/null > "$fixture/terminal"
     run grep -Fxq 'tmux-session=main' terminal-result
   else
-    run bash -c 'grep -Fxq user-setting .localrc && cmp .localrc .localrc.backup && [[ $(stat -c %a .localrc) == 600 && $(stat -c %a .localrc.backup) == 600 ]]'
     if [[ -n ${KALI_ZSHRC:-} ]]; then
       # Exercise the compinit question seen on hosted Ubuntu with Kali's
       # shipped startup file and one empty, world-writable completion folder.
@@ -243,6 +248,7 @@ ZSHENV
     trace=$(mktemp -d "$fixture/hook.XXXXXX")
     record_home "$trace" .dotfiles/install --private-hook --yes
     run test -f hook-output
+    run bash -c '[[ $(<.localrc.hook-backup) == "saved by hook" && $(stat -c %a .localrc) == 600 && $(stat -c %a .localrc.hook-backup) == 600 ]]'
     grep -Eq 'openat.*"/fixture/outside".*O_WRONLY.*= -1 EROFS' "$trace"/pid.*
     if python3 "$root/test/check-home-trace.py" "$trace" .dotfiles/install 2> "$fixture/diagnostic"; then
       echo 'FAIL: audit accepted the ignored outside write'; exit 1

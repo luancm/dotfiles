@@ -130,7 +130,7 @@ machine_role_detail() {
         mac-work)
             printf '%s|%s|%s\n' \
                 'zsh/profiles/mac-work.zsh (manual tmux / Rex)' \
-                'atuin, ghostty, mise, nvim, themes · git, agents, localrc' \
+                'atuin, ghostty, mise, nvim, themes · git, agents' \
                 'Brewfile, Docker, git_tools & core CLI (no tmux)' ;;
         personal-arch)
             printf '%s|%s|%s\n' \
@@ -140,22 +140,22 @@ machine_role_detail() {
         headless-ssh)
             printf '%s|%s|%s\n' \
                 'zsh/profiles/headless-ssh.zsh (manual tmux)' \
-                'atuin, nvim, themes, tmux · git, localrc' \
+                'atuin, nvim, themes, tmux · git' \
                 'lean CLI (nvim, rg, fd, fzf, zoxide, tmux, atuin, starship)' ;;
         cyber-study-lab)
             printf '%s|%s|%s\n' \
                 'zsh/profiles/kali-study.zsh -> ~/.zshrc (manual tmux)' \
-                'atuin, nvim, themes, tmux · private ~/.localrc' \
+                'atuin, nvim, themes, tmux' \
                 'terminal tools (nvim, rg, fd, fzf, zoxide, tmux, atuin)' ;;
         kali-study)
             printf '%s|%s|%s\n' \
                 'zsh/profiles/kali-study.zsh -> ~/.zshrc (manual tmux)' \
-                'atuin, nvim, themes, tmux · private ~/.localrc' \
+                'atuin, nvim, themes, tmux' \
                 'terminal tools (nvim, rg, fd, fzf, zoxide, tmux, atuin)' ;;
         default)
             printf '%s|%s|%s\n' \
                 'zsh/zshrc.symlink (tmux: auto-attach)' \
-                'OS-detected CLI/desktop configs · git, agents, localrc' \
+                'OS-detected CLI/desktop configs · git, agents' \
                 'full OS-detected packages & system recipes' ;;
         *)
             printf '%s|%s|%s\n' 'custom shell' 'custom $HOME configs' 'custom system packages' ;;
@@ -246,7 +246,7 @@ load_machine_role() {
             ;;
         *) printf 'Unknown machine role: %s\n' "$role" >&2; return 1 ;;
     esac
-    role_home_actions+=(localrc)
+    role_home_actions+=(private_hook ssh_key)
     if [[ $operation == update ]]; then
         local had_brewfile=0 r
         for r in "${role_recipes[@]}"; do [[ $r == brewfile ]] && had_brewfile=1; done
@@ -255,10 +255,19 @@ load_machine_role() {
     fi
 }
 
-has_role_tool() {
+role_tool_path() {
     local path
-    if path=$(type -P "$1") && [[ -f $path && -x $path ]]; then return 0; fi
-    [[ $1 == starship && -f $HOME/.local/bin/starship && -x $HOME/.local/bin/starship ]]
+    if path=$(type -P "$1") && [[ -f $path && -x $path ]]; then
+        printf '%s\n' "$path"
+    elif [[ $1 == starship && -f $HOME/.local/bin/starship && -x $HOME/.local/bin/starship ]]; then
+        printf '%s\n' "$HOME/.local/bin/starship"
+    else
+        return 1
+    fi
+}
+
+has_role_tool() {
+    role_tool_path "$1" >/dev/null
 }
 
 preview_machine_role() {

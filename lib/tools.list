@@ -1,11 +1,6 @@
-# Tools that ./install gets from the package manager (lib/install_dependencies.sh).
-# Columns: key  command  package  os  question
-#   key       name of the remembered answer (cache/install-answers)
-#   command   the tool is skipped when this command is on PATH
-#   package   package name (lib/package_installer.sh maps apt names)
-#   os        all, linux or mac
-#   question  rest of the line; "-" installs with no question (core tools)
-# Tools that need more steps have their own file in lib/dependencies/.
+# Packages offered by ./setup-system for default, personal-arch and mac-work.
+# Columns: key  command  package  os (all/linux/mac)  question
+# lib/install_dependencies.sh uses the key, command and question for legacy prompts.
 
 curl                        curl         curl             all    -
 openssh                     ssh-keygen   openssh          all    -

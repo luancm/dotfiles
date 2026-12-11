@@ -6,8 +6,11 @@ trap 'if [[ $? == 130 ]]; then printf "\nSystem setup cancelled.\n" >&2; fi' EXI
 
 DOTFILES=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 export DOTFILES
+# shellcheck source=lib/io_handlers.sh
 source "$DOTFILES/lib/io_handlers.sh"
+# shellcheck source=lib/machine_role.sh
 source "$DOTFILES/lib/machine_role.sh"
+
 role=$(machine_fact role) || role=default
 identity=$(machine_profile) || identity=unknown
 preview=0
@@ -22,8 +25,12 @@ while (( $# )); do
     esac
     shift
 done
+
+# shellcheck source=lib/package_installer.sh
 source "$DOTFILES/lib/package_installer.sh"
+# shellcheck source=lib/download.sh
 source "$DOTFILES/lib/download.sh"
+
 # Older installs have no receipt. Show the release recipe's exact destination
 # before replacing a regular executable there. Leave package-manager links alone.
 starship_binary=$HOME/.local/bin/starship
@@ -36,64 +43,239 @@ describe_starship_update() {
     if $release_starship && [[ $mode == update ]]; then
         for action in "$@"; do
             if [[ $action == starship ]]; then
-                printf 'Starship: replace %s with the checksum-verified %s release.\n' "$starship_binary" "$STARSHIP_VERSION"
+                if [[ "${UI_STYLE:-plain}" == "plain" ]]; then
+                    printf 'Starship: replace %s with the checksum-verified %s release.\n' "$starship_binary" "$STARSHIP_VERSION"
+                else
+                    log_warn "Starship: replace $starship_binary with the checksum-verified $STARSHIP_VERSION release."
+                fi
                 return
             fi
         done
     fi
 }
+
 arch_packages=false
 if [[ $PKG_MANAGER == pacman || $PKG_MANAGER == yay ]] && linux_distribution_is arch; then
     arch_packages=true
 fi
 describe_arch_upgrade() {
-    echo 'sudo pacman -Syu upgrades all installed repository packages.'
-    echo 'That includes kernel updates even if you selected only one tool.'
+    if [[ "${UI_STYLE:-plain}" == "plain" ]]; then
+        echo 'sudo pacman -Syu upgrades all installed repository packages.'
+        echo 'That includes kernel updates even if you selected only one tool.'
+    else
+        log_warn 'sudo pacman -Syu upgrades all installed repository packages.'
+        ui_dim 'That includes kernel updates even if you selected only one tool.'
+    fi
 }
 
+render_system_preview() {
+    local current_mode="$1"
+    load_machine_role "$role" "$identity" "$current_mode"
+    if [[ "${UI_STYLE:-plain}" == "plain" ]]; then
+        printf 'System %s preview\n' "$current_mode"
+        preview_machine_role "$role" "$identity"
+    else
+        ui_phase "System $current_mode preview" peach "$role · $identity"
+        ui_kv 'Machine role' "$role" lavender
+        ui_kv 'Integration identity' "$identity"
+        ui_kv 'Shell config' "$role_shell"
+        ui_kv 'tmux startup' "$role_tmux"
+        ui_kv 'Config directories' "${role_configs[*]:-none}"
+        ui_kv 'System packages' "${role_packages[*]:-none}"
+        ui_kv 'System actions' "${role_recipes[*]:-none}"
+        local tool
+        for tool in "${role_required[@]}"; do
+            has_role_tool "$tool" || log_warn "Shell setup needs $tool. Install it with ./setup-system."
+        done
+    fi
+    describe_starship_update "${role_packages[@]}"
+    if $arch_packages && [[ $current_mode == update ]]; then describe_arch_upgrade; fi
+}
+
+_os_pill='Linux'
+if [[ $OSTYPE == darwin* ]]; then _os_pill='macOS'; fi
+
 if (( preview )); then
+    ui_banner system peach "title:${mode:-install}" "role:$role" "id:$identity" "os:$_os_pill" preview
     modes=("${mode:-install}")
     if [[ -z $mode ]]; then modes+=(update); fi
     for mode in "${modes[@]}"; do
-        printf 'System %s preview\n' "$mode"
-        load_machine_role "$role" "$identity" "$mode"
-        preview_machine_role "$role" "$identity"
-        describe_starship_update "${role_packages[@]}"
-        if $arch_packages && [[ $mode == update ]]; then describe_arch_upgrade; fi
+        render_system_preview "$mode"
     done
     exit 0
 fi
+
 if dotfiles_noninteractive; then
     echo 'Use --preview in unattended runs. System changes need an interactive selection.' >&2
     exit 1
 fi
-if [[ -z $mode ]]; then mode=$(prompt_choice 'System setup' Install Update Cancel); fi
-[[ $mode != cancel ]] || exit 0
-load_machine_role "$role" "$identity" "$mode"
-# Select by the same names that appeared in the preview; an empty selection cancels.
-actions=("${role_packages[@]}" "${role_recipes[@]}")
-printf 'Available: %s\n' "${actions[*]}" | fold -s -w 76
-printf 'Type names separated by spaces, or "all". Press Enter to cancel.\n'
-IFS= read -r selection || exit 130
-[[ -n $selection ]] || exit 0
-if [[ $selection != all ]]; then
-    read -ra requested <<< "$selection"
-    for item in "${requested[@]}"; do
-        valid=false
-        for action in "${actions[@]}"; do [[ $item != "$action" ]] || valid=true; done
-        $valid || { printf 'Unavailable action: %s\n' "$item" >&2; exit 1; }
-    done
-    actions=("${requested[@]}")
+
+ui_banner system peach "title:${mode:-setup}" "role:$role" "id:$identity" "os:$_os_pill"
+
+# 3-step interactive back-navigable wizard:
+#   Step 1: Mode (install / update / cancel)
+#   Step 2: Select packages & recipes (re-prompts inline on invalid names)
+#   Step 3: Confirm (Arch double-confirm / standard apply; b goes back to Step 2)
+mode_fixed=0
+step=1
+if [[ -n $mode ]]; then
+    mode_fixed=1
+    step=2
 fi
-printf 'Selected for %s: %s\n' "$mode" "${actions[*]}" | fold -s -w 76
-describe_starship_update "${actions[@]}"
-if $arch_packages && [[ $mode == update ]]; then
-    describe_arch_upgrade
-    prompt_confirmation 'Continue with a full Arch upgrade?' n || exit 0
-    prompt_confirmation 'Run sudo pacman -Syu for the entire Arch system?' n || exit 0
-    exec sudo pacman -Syu
-fi
-prompt_confirmation 'Apply these system actions?' n || exit 0
+prev_selection=''
+actions=()
+
+while (( step <= 3 )); do
+    case "$step" in
+        1)
+            ui_trail 1 '1. Mode' '2. Packages & recipes' '3. Confirm'
+            rc=0
+            if ui_can_use_raw_keys; then
+                chosen_mode=$(ui_select_menu 0 'System setup' 'Mode' \
+                    'Install|Install selected packages and system recipes' \
+                    'Update|Upgrade selected packages and system recipes' \
+                    'Cancel|Exit without making system changes') || rc=$?
+            else
+                ui_phase 'Select system mode' peach "profile: $role"
+                chosen_mode=$(prompt_choice_nav 0 'System setup' Install Update Cancel) || rc=$?
+            fi
+            if (( rc == 130 )); then exit 130; fi
+            [[ $chosen_mode != cancel ]] || exit 0
+            mode="$chosen_mode"
+            step=2
+            ;;
+        2)
+            load_machine_role "$role" "$identity" "$mode"
+            available_actions=("${role_packages[@]}" "${role_recipes[@]}")
+            ui_trail 2 '1. Mode' '2. Packages & recipes' '3. Confirm'
+            if ui_can_use_raw_keys; then
+                ms_items=()
+                allow_back_step2=1
+                (( mode_fixed )) && allow_back_step2=0
+                for pkg_item in "${role_packages[@]}"; do
+                    st=0
+                    for prev_a in "${actions[@]}"; do
+                        if [[ "$prev_a" == "$pkg_item" ]]; then st=1; break; fi
+                    done
+                    ms_items+=("${pkg_item}|${st}|${pkg_item}|package")
+                done
+                for rec_item in "${role_recipes[@]}"; do
+                    st=0
+                    for prev_a in "${actions[@]}"; do
+                        if [[ "$prev_a" == "$rec_item" ]]; then st=1; break; fi
+                    done
+                    ms_items+=("${rec_item}|${st}|${rec_item}|recipe")
+                done
+                rc=0
+                picked=$(ui_multiselect_menu "$allow_back_step2" 0 "Select packages & recipes ($mode)" 'Selected' "${ms_items[@]}") || rc=$?
+                case "$rc" in
+                    130) exit 130 ;;
+                    2) step=1; continue ;;
+                    0)
+                        read -ra actions <<< "$picked"
+                        prev_selection="$picked"
+                        step=3 ;;
+                esac
+            else
+                ui_phase "Select packages & recipes ($mode)" peach
+                if [[ "${UI_STYLE:-plain}" == "plain" ]]; then
+                    printf 'Available: %s\n' "${available_actions[*]}" | fold -s -w 76
+                    if (( !mode_fixed )); then
+                        printf 'Type names separated by spaces, or "all" ("b" to go back). Press Enter to cancel.\n'
+                    else
+                        printf 'Type names separated by spaces, or "all". Press Enter to cancel.\n'
+                    fi
+                else
+                    if (( ${#role_packages[@]} > 0 )); then
+                        ui_kv 'Packages' "${role_packages[*]}"
+                    fi
+                    if (( ${#role_recipes[@]} > 0 )); then
+                        ui_kv 'Recipes' "${role_recipes[*]}"
+                    fi
+                    if [[ -n "$prev_selection" ]]; then
+                        ui_dim "Previous selection: $prev_selection"
+                    fi
+                    if (( !mode_fixed )); then
+                        ui_prompt_box 'Select actions to run' 'Type names separated by spaces, "all", or "b" to go back. Press Enter to cancel.'
+                    else
+                        ui_prompt_box 'Select actions to run' 'Type names separated by spaces, or "all". Press Enter to cancel.'
+                    fi
+                fi
+
+                while true; do
+                    IFS= read -r selection || exit 130
+                    [[ -n $selection ]] || exit 0
+                    if (( !mode_fixed )) && [[ "${selection,,}" == "b" || "${selection,,}" == "back" ]]; then
+                        step=1
+                        break
+                    fi
+                    if [[ "${selection,,}" == "all" ]]; then
+                        actions=("${available_actions[@]}")
+                        prev_selection='all'
+                        step=3
+                        break
+                    fi
+                    read -ra requested <<< "$selection"
+                    invalid=()
+                    for item in "${requested[@]}"; do
+                        valid=false
+                        for action in "${available_actions[@]}"; do
+                            [[ $item != "$action" ]] || valid=true
+                        done
+                        $valid || invalid+=("$item")
+                    done
+                    if (( ${#invalid[@]} > 0 )); then
+                        log_warn "Unavailable action: ${invalid[*]} — choose from the available list, \"all\", or press Enter to cancel." >&2
+                        if [[ "${UI_STYLE:-plain}" != "plain" ]]; then
+                            ui_prompt_box 'Select actions to run' 'Type valid names separated by spaces, or "all". Press Enter to cancel.'
+                        fi
+                        continue
+                    fi
+                    actions=("${requested[@]}")
+                    prev_selection="$selection"
+                    step=3
+                    break
+                done
+            fi
+            ;;
+        3)
+            ui_trail 3 '1. Mode' '2. Packages & recipes' '3. Confirm'
+            ui_phase "Confirm $mode" yellow
+            if [[ "${UI_STYLE:-plain}" == "plain" ]]; then
+                printf 'Selected for %s: %s\n' "$mode" "${actions[*]}" | fold -s -w 76
+            else
+                ui_kv "Selected ($mode)" "${actions[*]}" peach
+            fi
+            describe_starship_update "${actions[@]}"
+            if $arch_packages && [[ $mode == update ]]; then
+                describe_arch_upgrade
+                rc=0
+                prompt_confirmation_nav 1 'Continue with a full Arch upgrade?' n 'Continue' 'Cancel' '← Edit selection' || rc=$?
+                case "$rc" in
+                    130) exit 130 ;;
+                    2) step=2; continue ;;
+                    1) exit 0 ;;
+                esac
+                rc=0
+                prompt_confirmation_nav 1 'Run sudo pacman -Syu for the entire Arch system?' n 'Run pacman -Syu' 'Cancel' '← Edit selection' || rc=$?
+                case "$rc" in
+                    130) exit 130 ;;
+                    2) step=2; continue ;;
+                    1) exit 0 ;;
+                esac
+                exec sudo pacman -Syu
+            fi
+            rc=0
+            prompt_confirmation_nav 1 'Apply these system actions?' n 'Apply' 'Cancel' '← Edit selection' || rc=$?
+            case "$rc" in
+                130) exit 130 ;;
+                2) step=2; continue ;;
+                1) exit 0 ;;
+                0) step=4 ;;
+            esac
+            ;;
+    esac
+done
 
 # Homebrew normally checks and upgrades installed dependents and periodically
 # cleans the prefix. Keep this explicit operation scoped to its selection.
@@ -107,6 +289,9 @@ skip_brew_upgrade() {
     done < "$DOTFILES/homebrew/exclude.local"
     return 1
 }
+
+ui_phase "Running system $mode" green "${#actions[@]} selected"
+
 # Read by system recipes that distinguish Darwin and Linux.
 # shellcheck disable=SC2034
 if [[ $OSTYPE == darwin* ]]; then is_mac_os=true; else is_mac_os=false; fi
@@ -153,3 +338,5 @@ for action in "${actions[@]}"; do
         esac
     fi
 done
+
+ui_footer 'System done' "Completed system $mode (${#actions[@]} actions)."

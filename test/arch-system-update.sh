@@ -22,7 +22,7 @@ export PATH="$fixture/bin:$PATH"
 "$root/setup-system" update --preview > "$fixture/out"
 grep -Fq 'sudo pacman -Syu' "$fixture/out" || { echo 'FAIL: preview omitted the full upgrade command'; exit 1; }
 [[ ! -e $CALLS ]]
-menu() { script -qec "bash '$root/setup-system'" /dev/null > "$fixture/out"; }
+menu() { script -qec "DOTFILES_UI=plain bash '$root/setup-system'" /dev/null > "$fixture/out"; }
 printf 'Update\nzsh\nn\n' | menu
 [[ ! -e $CALLS ]]
 printf 'Update\nzsh\ny\n\n' | menu

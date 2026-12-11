@@ -186,6 +186,7 @@ class Changes:
     def __init__(self, files):
         self.files = files
         self.entries = {}
+        self.unchanged = set()
 
     def before(self, path, directories=False):
         # A child behind a file or symlink scheduled to become a directory
@@ -205,10 +206,21 @@ class Changes:
         old = self.before(path, directories=directories)
         if old != value:
             self.entries[path] = (old, value)
+            self.unchanged.discard(path)
         else:
             self.entries.pop(path, None)
+            self.unchanged.add(path)
 
-    def report(self):
+    def report(self, ui=None, *, verbose=False):
+        if ui is not None:
+            ui.changes(
+                self.entries,
+                self.files.home,
+                unchanged_count=len(self.unchanged),
+                unchanged_paths=self.unchanged,
+                verbose=verbose,
+            )
+            return
         for path, (old, new) in self.entries.items():
             verb = 'Remove' if new is None else 'Create' if old is None else 'Change'
             print(f'[ .. ] {verb} ~/{path.relative_to(self.files.home)}', flush=True)

@@ -8,6 +8,29 @@
 #   nvim-update v0.12.5      install/rollback to a pinned version
 set -euo pipefail
 
+# Lightweight Direction 1 UI: use shared lib/io_handlers.sh when available,
+# otherwise fall back to a self-contained helper so this script works standalone.
+_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+_io_handlers=''
+if [[ -n "${DOTFILES:-}" && -r "$DOTFILES/lib/io_handlers.sh" ]]; then
+  _io_handlers="$DOTFILES/lib/io_handlers.sh"
+elif [[ -r "$_script_dir/../lib/io_handlers.sh" ]]; then
+  _io_handlers="$_script_dir/../lib/io_handlers.sh"
+fi
+
+if [[ -n "$_io_handlers" ]]; then
+  # shellcheck disable=SC1090
+  source "$_io_handlers"
+else
+  ui_banner() { :; }
+  ui_phase() { :; }
+  log_info() { printf '[ .. ] %s\n' "$1"; }
+  log_success() { printf '[ OK ] %s\n' "$1"; }
+  log_warn() { printf '[ !! ] %s\n' "$1"; }
+  log_error() { printf '[FAIL] %s\n' "$1"; }
+  ui_footer() { printf '[ OK ] %s\n' "$2"; }
+fi
+
 APPDIR="$HOME/.local/lib/nvim-appimage"
 LIVE="$APPDIR/nvim-squashfs"
 LINK="$HOME/.local/bin/nvim"
@@ -21,23 +44,25 @@ fi
 
 case "$(uname -s)" in
   Linux) ;;
-  Darwin) echo "error: on macOS install Neovim with Homebrew (brew upgrade neovim)" >&2; exit 1 ;;
-  *) echo "error: unsupported OS: $(uname -s)" >&2; exit 1 ;;
+  Darwin) log_error "on macOS install Neovim with Homebrew (brew upgrade neovim)" >&2; exit 1 ;;
+  *) log_error "unsupported OS: $(uname -s)" >&2; exit 1 ;;
 esac
 case "$(uname -m)" in
   x86_64 | amd64) arch=x86_64 ;;
   aarch64 | arm64) arch=arm64 ;;
-  *) echo "error: no Neovim AppImage for CPU type $(uname -m)" >&2; exit 1 ;;
+  *) log_error "no Neovim AppImage for CPU type $(uname -m)" >&2; exit 1 ;;
 esac
 asset="nvim-linux-$arch.appimage"
+
+ui_banner nvim teal "title:update" "$arch"
 
 release_api="https://api.github.com/repos/neovim/neovim/releases"
 if [[ -n "${1:-}" ]]; then release_url="$release_api/tags/$1"; else release_url="$release_api/latest"; fi
 # One JSON field per line, so this works for pretty and minified output.
 curl -fsSL "$release_url" | tr ',{' '\n\n' | sed 's/": */":/' > "$TMP/release.txt" ||
-  { echo "error: could not read release data from $release_url" >&2; exit 1; }
+  { log_error "could not read release data from $release_url" >&2; exit 1; }
 version="$(sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p' "$TMP/release.txt" | head -1)"
-[[ -n "$version" ]] || { echo "error: could not determine the release tag" >&2; exit 1; }
+[[ -n "$version" ]] || { log_error "could not determine the release tag" >&2; exit 1; }
 
 # GitHub publishes a sha256 digest for each asset; older releases ship shasum.txt.
 expected="$(awk -v name="\"name\":\"$asset\"" '
@@ -49,32 +74,36 @@ if [[ -z "$expected" ]]; then
     awk -v f="$asset" '$2 == f || $2 == "*" f { print $1; exit }')" || true
 fi
 [[ "$expected" =~ ^[0-9a-f]{64}$ ]] ||
-  { echo "error: no sha256 published for $asset in $version; not installing" >&2; exit 1; }
+  { log_error "no sha256 published for $asset in $version; not installing" >&2; exit 1; }
 
 current=""
 [[ -x "$LINK" ]] && current="$("$LINK" --version | head -1 | sed 's/^NVIM //')"
 if [[ "${current#v}" == "${version#v}" ]]; then
-  echo "already on $current, nothing to do"
+  ui_footer 'Up to date' "Already on $current, nothing to do."
   exit 0
 fi
 
-echo "installing $version (current: ${current:-none})"
+ui_phase "Installing Neovim $version" teal "current: ${current:-none}"
 
 if pgrep -x nvim >/dev/null 2>&1; then
-  echo "warning: nvim is running; finish your sessions before switching versions" >&2
+  log_warn "nvim is running; finish your sessions before switching versions" >&2
 fi
 
+log_info "Downloading $asset..."
 curl -fsSL -o "$TMP/nvim.appimage" \
   "https://github.com/neovim/neovim/releases/download/$version/$asset"
 actual="$(sha256sum "$TMP/nvim.appimage" | cut -d' ' -f1)"
 if [[ "$actual" != "$expected" ]]; then
-  echo "error: checksum mismatch for $asset (expected $expected, got $actual)" >&2
+  log_error "checksum mismatch for $asset (expected $expected, got $actual)" >&2
   exit 1
 fi
+log_success "SHA-256 checksum verified"
 chmod +x "$TMP/nvim.appimage"
 
+log_info "Extracting AppImage..."
 (cd "$TMP" && ./nvim.appimage --appimage-extract >/dev/null)
-"$TMP/squashfs-root/usr/bin/nvim" --version | head -1
+extracted_ver="$("$TMP/squashfs-root/usr/bin/nvim" --version | head -1)"
+log_info "Verified binary: $extracted_ver"
 
 mkdir -p "$APPDIR" "$HOME/.local/bin"
 rm -rf "$APPDIR/nvim-squashfs.new"
@@ -87,4 +116,4 @@ mv "$APPDIR/nvim-squashfs.new" "$LIVE"
 ln -sfn "$LIVE/usr/bin/nvim" "$LINK"
 [[ -d "$APPDIR/.prev.$$" ]] && rm -rf "$APPDIR/.prev.$$"
 
-echo "done: $("$LINK" --version | head -1)"
+ui_footer 'Installed' "done: $("$LINK" --version | head -1)"

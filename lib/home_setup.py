@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 from home_files import Changes, HomeFiles, NEW_DIRECTORY
 from home_worker import worker
+from ui import create_ui
 
 
 class HomePlan(NamedTuple):
@@ -88,8 +90,13 @@ def stage_state(path, directories=False):
 
 
 def environment(home):
-    keys = ('PATH', 'LANG', 'LC_ALL', 'TERM', 'XDG_CURRENT_DESKTOP', 'XDG_CONFIG_HOME',
-            'DOTFILES_NONINTERACTIVE', 'DOTFILES_YES', 'DOTFILES_ANSWERS_FILE')
+    keys = ('PATH', 'LANG', 'LC_ALL', 'TERM', 'TERM_PROGRAM', 'COLORTERM',
+            'NO_COLOR', 'DOTFILES_UI', 'DOTFILES_UI_ASCII', 'DOTFILES_VERBOSE',
+            'XDG_CURRENT_DESKTOP', 'XDG_CONFIG_HOME',
+            'DOTFILES_NONINTERACTIVE', 'DOTFILES_YES', 'DOTFILES_ANSWERS_FILE',
+            'DOTFILES_WIZARD_RESUME', 'DOTFILES_SEED_ROLE',
+            'DOTFILES_SEED_IDENTITY', 'DOTFILES_SEED_CHOICES',
+            'DOTFILES_START_STEP')
     env = {k: os.environ[k] for k in keys if k in os.environ}
     env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0')
     return env
@@ -118,14 +125,17 @@ def https_resolve_options(remote):
     return ['-c', f'http.curloptResolve={host}:{port}:{",".join(addresses)}']
 
 
-def fast_forward(root, changes, stage, env):
+def fast_forward(root, changes, stage, env, ui=None):
     files = changes.files
     if not (root / '.git').is_dir() or (root / '.git').is_symlink():
         raise ValueError('Update requires a standalone clone inside the account home')
     for special in ('commondir', 'worktrees', 'objects/info/alternates', 'index.lock'):
         if (root / '.git' / special).exists():
             raise ValueError(f'Cannot stage this checkout: .git/{special}')
-    print(f'[ .. ] Checking {root.name} for updates...', flush=True)
+    if ui is not None:
+        ui.step(f'Checking {root.name} for updates...')
+    else:
+        print(f'[ .. ] Checking {root.name} for updates...', flush=True)
     staged = stage / 'checkout'
     staged.mkdir()
     original = {}
@@ -238,7 +248,11 @@ def shell_config(changes, shell, activate):
         data, mode = content(changes.files, path)
     marker = b'# Managed by dotfiles: shell startup\n'
     legacy = b'# Machine-local stub (untracked). Installers such as locstat append below.\n'
-    configs = {'zsh/zshrc.symlink', 'zsh/profiles/kali-study.zsh'}
+    configs = {
+        'zsh/zshrc.symlink',
+        'zsh/profiles/kali-study.zsh',
+        'zsh/profiles/headless-ssh.zsh',
+    }
     if shell not in configs:
         raise ValueError(f'Unknown managed shell: {shell}')
     def source_line(config):
@@ -357,7 +371,7 @@ def stage_git_settings(changes, stage, env, source, interactive):
         changes.add(home / path.name, entry)
 
 
-def private_checkout(changes, scratch, env, updating):
+def private_checkout(changes, scratch, env, updating, ui=None):
     home = changes.files.home
     root = Path(os.environ.get('DOTFILES_PRIVATE') or home / '.dotfiles-private')
     relative = root.relative_to(home)
@@ -367,20 +381,24 @@ def private_checkout(changes, scratch, env, updating):
         with changes.files.parent(root / 'install'):
             pass
         if updating and os.path.lexists(root / '.git'):
-            return fast_forward(root, changes, scratch(), env)
+            return fast_forward(root, changes, scratch(), env, ui=ui)
     return Checkout(root, root)
 
 
-def optional_hook(changes, stage, command, env, public, private):
+def optional_hook(changes, stage, command, env, public, private, ui=None):
     home = changes.files.home
     script = private.source / command
     if not os.access(script, os.X_OK):
         script = private.source / 'install'
     if not os.access(script, os.X_OK):
-        print(f'[ !! ] Skipping private setup: no executable {command} script' +
-              (' or install fallback' if command == 'update' else '') +
-              f' in {private.path}.')
-        return
+        msg = (f'Skipping private setup: no executable {command} script'
+               + (' or install fallback' if command == 'update' else '')
+               + f' in {private.path}.')
+        if ui is not None:
+            ui.warn(msg)
+        else:
+            print(f'[ !! ] {msg}')
+        return False
     work = stage / 'home'
     work.mkdir()
     temp = stage / 'tmp'
@@ -405,7 +423,10 @@ def optional_hook(changes, stage, command, env, public, private):
     locations[work] = home
     child_env = dict(env, HOME=str(work), TMPDIR=str(temp), DOTFILES=str(public.source),
                      DOTFILES_PRIVATE=str(private.source), XDG_CONFIG_HOME=str(work / '.config'))
-    print(f'[ .. ] Running your private {script.name} script...', flush=True)
+    if ui is None:
+        print(f'[ .. ] Running your private {script.name} script...', flush=True)
+    elif ui.style == 'plain':
+        ui.step(f'Running your private {script.name} script...')
     worker(['bash', str(script)], child_env, work, stage, step=f'Private {script.name} script')
     for path in tree(work):
         rel = path.relative_to(work)
@@ -436,20 +457,27 @@ def optional_hook(changes, stage, command, env, public, private):
         if old is not None and old != entry and dest not in changes.entries:
             changes.backup(dest, old)
         changes.add(dest, entry)
+    return True
 
 
-def ssh_key(changes, stage, env):
+def ssh_key(changes, stage, env, ui=None):
     key = changes.files.home / '.ssh/id_ed25519'
     public = key.with_suffix('.pub')
     if changes.files.state(key) and changes.files.state(public):
-        print('[ OK ] Keeping the existing SSH key pair.', flush=True)
+        if ui is not None:
+            ui.step('Keeping the existing SSH key pair.', status='ok')
+        else:
+            print('[ OK ] Keeping the existing SSH key pair.', flush=True)
         return
     if changes.files.state(key) or changes.files.state(public):
         raise ValueError('Check ~/.ssh/id_ed25519 and its .pub file. One is missing. Both were left untouched.')
     if not sys.stdin.isatty():
         raise ValueError('SSH key generation needs a terminal for the passphrase')
     child = dict(env, HOME=str(stage), TMPDIR=str(stage))
-    print('[ .. ] Generating an SSH key pair...', flush=True)
+    if ui is not None:
+        ui.step('Generating an SSH key pair...')
+    else:
+        print('[ .. ] Generating an SSH key pair...', flush=True)
     worker(['ssh-keygen', '-t', 'ed25519', '-f', str(stage / key.name)], child, stage, stage,
            step='SSH key generation', interactive=True)
     for path in (key, public):
@@ -496,6 +524,43 @@ def check_output_descriptors(home):
         raise ValueError('Refusing an output descriptor outside the home; use a terminal or pipe')
 
 
+def _parse_machine_conf(conf_state):
+    role = ''
+    identity = ''
+    if conf_state and conf_state[0] == 'file':
+        for line in conf_state[2].decode(errors='ignore').splitlines():
+            if line.startswith('role='):
+                role = line.split('=', 1)[1].strip()
+            elif line.startswith('profile='):
+                identity = line.split('=', 1)[1].strip()
+    return role, identity
+
+
+def _banner_pills(conf_state, worker_args, preview):
+    saved_role, saved_identity = _parse_machine_conf(conf_state)
+    cli_role = ''
+    cli_identity = ''
+    change_profile = '--change-profile' in worker_args
+    change_identity = '--change-identity' in worker_args
+    for i, arg in enumerate(worker_args):
+        if arg == '--role' and i + 1 < len(worker_args):
+            cli_role = worker_args[i + 1]
+        elif arg == '--identity' and i + 1 < len(worker_args):
+            cli_identity = worker_args[i + 1]
+
+    role = cli_role or ('' if change_profile else saved_role)
+    identity = cli_identity or ('' if change_identity else saved_identity)
+    pills = []
+    if role:
+        pills.append((f'role: {role}', 'blue', 'crust'))
+    if identity in ('work', 'personal'):
+        pills.append((identity, 'teal', 'crust'))
+    pills.append(('macOS' if sys.platform == 'darwin' else 'Linux', 'surface0', 'subtext0'))
+    if preview:
+        pills.append(('preview', 'yellow', 'crust'))
+    return pills
+
+
 def main():
     home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
     limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
@@ -504,11 +569,14 @@ def main():
     if os.getuid() == 0 or os.getuid() != os.geteuid() or os.getgid() != os.getegid():
         raise ValueError('Run home setup as your own unprivileged user')
     command, *args = sys.argv[1:]
-    preview = '--preview' in args or any(a in ('--help', '-h') for a in args)
-    if '--help' in args or '-h' in args:
-        print(f'Usage: ./{command} [--preview] [--forget-answers] [--yes]')
+    verbose = os.environ.get('DOTFILES_VERBOSE') == '1' or any(a in ('--verbose', '-v') for a in args)
+    worker_args = [a for a in args if a not in ('--verbose', '-v')]
+    preview = '--preview' in worker_args or any(a in ('--help', '-h') for a in worker_args)
+    if '--help' in worker_args or '-h' in worker_args:
+        print(f'Usage: ./{command} [--preview] [--verbose] [--forget-answers] [--yes]')
         if command == 'install':
-            print('  [--role default|kali-study] [--identity work|personal]')
+            print('  [--role personal-arch|mac-work|headless-ssh|cyber-study-lab|kali-study|default]')
+            print('  [--change-profile] [--identity work|personal] [--change-identity]')
             print('  [--private-hook | --no-private-hook] [--ssh-key | --no-ssh-key]')
         print('--preview shows the current choices and home changes without applying them.')
         return
@@ -521,13 +589,21 @@ def main():
     if not config.is_absolute() or '..' in config.parts:
         raise ValueError('Invalid XDG_CONFIG_HOME')
     config.relative_to(home)
+
+    ui = create_ui()
     files = HomeFiles(home)
     env = environment(home)
     env['DOTFILES_COMMAND'] = command
     env['DOTFILES_HOME_PLAN_VERSION'] = '1'
+    env['DOTFILES_UI'] = ui.style
+    if verbose:
+        env['DOTFILES_VERBOSE'] = '1'
     interactive = (sys.stdin.isatty() and not preview and command == 'install'
-                   and not any(a in ('--yes', '-y') for a in args)
+                   and not any(a in ('--yes', '-y') for a in worker_args)
                    and not any(env.get(k) == '1' for k in ('DOTFILES_YES', 'DOTFILES_NONINTERACTIVE')))
+
+    t_start = time.monotonic()
+    warnings = 0
     with contextlib.ExitStack() as stack:
         stack.callback(os.close, files.fd)
         files.check_home_mount()
@@ -535,68 +611,154 @@ def main():
         # Inspect the checkout and config parents against the account's mount.
         with files.parent(ROOT / 'install'):
             pass
-        files.state(config / 'dotfiles/machine.conf')
+        conf_state = files.state(config / 'dotfiles/machine.conf')
+        ui.banner(
+            'dotfiles',
+            title=f'home {command}',
+            accent='mauve',
+            pills=_banner_pills(conf_state, worker_args, preview),
+        )
         def scratch():
             return Path(stack.enter_context(tempfile.TemporaryDirectory(dir=home)))
         changes = Changes(files)
         updating = command == 'update' and not preview
-        public = fast_forward(ROOT, changes, scratch(), env) if updating else Checkout(ROOT, ROOT)
+        if updating:
+            ui.phase('Checking for updates', color='blue')
+        public = fast_forward(ROOT, changes, scratch(), env, ui=ui) if updating else Checkout(ROOT, ROOT)
         source = public.source
-        raw = worker(['bash', str(source / 'lib/install-home.sh'), *args], env, source,
-                     step='Reading installer choices', interactive=interactive)
-        plan = read_home_plan(raw, preview, '--forget-answers' in args)
-        for line in plan.description.splitlines():
-            print(f'[ .. ] {line}', flush=True)
-        actions = plan.actions.split()
-        if 'private_hook' in actions:
-            private = private_checkout(changes, scratch, env, updating)
-        configure(changes, config / 'dotfiles/machine.conf', plan.role, plan.identity, plan.choices.split())
-        shell_config(changes, plan.shell, plan.activate == '1')
-        links(changes, config, plan.groups.split(), source)
-        if 'agents' in actions:
-            agent_links(changes, config)
-        if 'localrc' in actions:
-            secure_localrc(changes, source)
-        if plan.reset == '1':
-            changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
-        changes.report()
-        if preview:
-            return
-        if interactive:
-            answer = input('[ ?? ] Save these choices and apply home changes? [y/N, Enter skips] ')
-            if answer.strip().lower() not in ('y', 'yes'):
-                print('[ .. ] Setup skipped. No changes applied.', flush=True)
+        plan_env = dict(env)
+
+        while True:
+            if interactive:
+                changes = Changes(files)
+            raw = worker(['bash', str(source / 'lib/install-home.sh'), *worker_args], plan_env, source,
+                         step='Reading installer choices', interactive=interactive)
+            plan = read_home_plan(raw, preview, '--forget-answers' in worker_args)
+            actions = plan.actions.split()
+            private_active = 'private_hook' in actions
+            ui.plan(plan, private_active=private_active)
+            private = None
+            if private_active:
+                private = private_checkout(changes, scratch, env, updating, ui=ui)
+            configure(changes, config / 'dotfiles/machine.conf', plan.role, plan.identity, plan.choices.split())
+            shell_config(changes, plan.shell, plan.activate == '1')
+            links(changes, config, plan.groups.split(), source)
+            if 'agents' in actions:
+                agent_links(changes, config)
+            if 'localrc' in actions:
+                secure_localrc(changes, source)
+            if plan.reset == '1':
+                changes.add(Path(env.get('DOTFILES_ANSWERS_FILE', ROOT / 'cache/install-answers')), None)
+            changes.report(ui=ui, verbose=verbose)
+            if preview:
                 return
+            if not interactive:
+                break
+            answer = ui.confirm_apply(allow_back=True).strip().lower()
+            if answer in ('y', 'yes'):
+                break
+            if answer in ('b', 'back', 'e', 'edit'):
+                plan_env = dict(
+                    env,
+                    DOTFILES_WIZARD_RESUME='1',
+                    DOTFILES_SEED_ROLE=plan.role,
+                    DOTFILES_SEED_IDENTITY=plan.identity,
+                    DOTFILES_SEED_CHOICES=plan.choices,
+                    DOTFILES_START_STEP='3',
+                )
+                continue
+            if ui.style == 'plain':
+                ui.info('Setup skipped. No changes applied.')
+            else:
+                ui.footer('Setup skipped. No changes applied.', ok=False)
+            return
+
+        warnings += sum(
+            1 for line in plan.description.splitlines()
+            if line.strip().startswith('Shell setup needs ')
+        )
+        ui.phase('Applying & hooks', color='lavender', rail_color='lavender')
         if 'git' in actions:
-            print('[ .. ] Preparing your Git aliases and defaults...', flush=True)
+            t0 = time.monotonic()
+            if ui.style == 'plain':
+                ui.step('Preparing your Git aliases and defaults...')
             stage_git_settings(changes, scratch(), env, source, interactive)
+            if ui.style != 'plain':
+                ui.step('Staged Git aliases and defaults', elapsed_ms=(time.monotonic() - t0) * 1000, status='ok')
         if 'ssh_key' in actions:
-            ssh_key(changes, scratch(), env)
+            ssh_key(changes, scratch(), env, ui=ui)
         if 'private_hook' in actions:
-            optional_hook(changes, scratch(), command, env, public, private)
+            t0 = time.monotonic()
+            ran_hook = optional_hook(changes, scratch(), command, env, public, private, ui=ui)
+            if not ran_hook:
+                warnings += 1
+            elif ui.style != 'plain':
+                rel_priv = f'~/{private.path.relative_to(home)}'
+                ui.step(
+                    f'Ran private {command} hook ({rel_priv})',
+                    elapsed_ms=(time.monotonic() - t0) * 1000,
+                    status='ok',
+                )
+
+        created = sum(1 for old, new in changes.entries.values() if old is None and new is not None)
+        modified = sum(1 for old, new in changes.entries.values() if old is not None and new is not None)
+        removed = sum(1 for _, new in changes.entries.values() if new is None)
         changed = bool(changes.entries)
         if changed:
-            print('[ .. ] Applying changes to your home directory...', flush=True)
-        changes.apply()
+            t0 = time.monotonic()
+            if ui.style == 'plain':
+                ui.step('Applying changes to your home directory...')
+            changes.apply()
+            if ui.style != 'plain':
+                count_now = created + modified + removed
+                noun = 'change' if count_now == 1 else 'changes'
+                ui.step(
+                    f'Applied {count_now} {noun} to $HOME',
+                    elapsed_ms=(time.monotonic() - t0) * 1000,
+                    status='ok',
+                )
+        else:
+            changes.apply()
         if 'private_hook' in actions and 'agents' in actions:
             refreshed = Changes(files)
             agent_links(refreshed, config)
             if refreshed.entries:
-                print('[ .. ] Linking agent instructions and skills...', flush=True)
+                if ui.style == 'plain':
+                    ui.step('Linking agent instructions and skills...')
+                created += sum(1 for old, new in refreshed.entries.values() if old is None and new is not None)
+                modified += sum(1 for old, new in refreshed.entries.values() if old is not None and new is not None)
+                removed += sum(1 for _, new in refreshed.entries.values() if new is None)
                 changed = True
-            refreshed.apply()
+                refreshed.apply()
+                if ui.style != 'plain':
+                    ui.step('Linked agent instructions and skills', status='ok')
+            else:
+                refreshed.apply()
 
-    result = 'Home update complete.' if updating else 'Home setup complete.'
-    if not changed:
-        result += ' Everything was already up to date.'
-    print(f'[ OK ] {result}', flush=True)
+    total_applied = created + modified + removed
+    if ui.style == 'plain':
+        result = 'Home update complete.' if updating else 'Home setup complete.'
+        if not changed:
+            result += ' Everything was already up to date.'
+    else:
+        result = 'Home update complete' if updating else 'Home setup complete'
+    summary_pills = []
+    if total_applied:
+        summary_pills.append((f'{total_applied} applied', 'green', 'crust'))
+    else:
+        summary_pills.append(('up to date', 'surface0', 'subtext0'))
+    if private_active:
+        summary_pills.append(('+private', 'lavender', 'crust'))
+    if warnings:
+        summary_pills.append((f'{warnings} warning' if warnings == 1 else f'{warnings} warnings', 'yellow', 'crust'))
+    ui.footer(result, pills=summary_pills, elapsed_s=time.monotonic() - t_start, ok=True)
 
 
 if __name__ == '__main__':
     try:
         main()
     except (KeyboardInterrupt, EOFError):
-        print('\n[ !! ] Home setup cancelled.', file=sys.stderr)
+        create_ui().cancelled('Home setup cancelled.')
         sys.exit(130)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        sys.exit(f'[FAIL] Home setup stopped: {error}')
+        sys.exit(create_ui().stopped(f'Home setup stopped: {error}'))

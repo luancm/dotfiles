@@ -80,7 +80,7 @@ for distro in kali arch; do
     run bash -c 'mkdir -p ~/.config/git; touch ~/.config/git/allowed_signers'
     run bash -c 'echo local-setting > settings; ln -s settings .localrc; cp settings .localrc.backup; chmod 644 settings .localrc.backup'
   fi
-  role=default; [[ $distro != kali ]] || role=kali-study
+  role=personal-arch; [[ $distro != kali ]] || role=kali-study
   if [[ $distro == arch ]]; then run bash /remote/test/arch-system-update.sh; fi
   if [[ $distro == kali ]]; then
     run bash -c 'mkdir -p ~/.config/dotfiles; printf "profile=work\nai_backend=none\n" > ~/.config/dotfiles/machine.conf'
@@ -108,17 +108,17 @@ for distro in kali arch; do
     run .dotfiles/install --preview --role kali-study > "$fixture/preview"
     grep -Fxq '[ .. ] System packages: zsh starship' "$fixture/preview"
     if grep -v '^\[ \.\. \] ' "$fixture/preview"; then exit 1; fi
-    run bash -c 'printf "kali-study\nwork\ny\n\n\n\nn\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/menu"
-    grep -Fq 'Create an SSH key pair at ~/.ssh/id_ed25519 if missing? [y/N]' "$fixture/menu"
-    grep -Fq 'Run install/update scripts from your private dotfiles checkout? [y/N]' "$fixture/menu"
-    grep -Fq '[ ?? ] Save these choices and apply home changes?' "$fixture/menu"
-    grep -q 'tmux startup: manual' "$fixture/menu"
-    grep -Fq '[ .. ] Setup skipped. No changes applied.' "$fixture/menu"
-    run bash -c 'printf "kali-study\nwork\n\n\n" | script -qec "bash -p .dotfiles/install" /dev/null' > "$fixture/enter"
-    grep -Fq '[ .. ] Setup skipped. No changes applied.' "$fixture/enter"
+    run bash -c 'printf "kali-study\ny\n\n\n\nn\n" | script -qec "DOTFILES_UI=plain .dotfiles/install" /dev/null' > "$fixture/menu"
+    grep -Fq 'Create an SSH key pair at ~/.ssh/id_ed25519 if missing?' "$fixture/menu"
+    grep -Fq 'Run install/update scripts from your private dotfiles checkout?' "$fixture/menu"
+    grep -Fq 'Save these choices and apply home changes?' "$fixture/menu"
+    grep -Eq 'tmux startup:.*manual' "$fixture/menu"
+    grep -Fq 'Setup skipped. No changes applied.' "$fixture/menu"
+    run bash -c 'printf "kali-study\n\n\n" | script -qec "DOTFILES_UI=plain bash -p .dotfiles/install" /dev/null' > "$fixture/enter"
+    grep -Fq 'Setup skipped. No changes applied.' "$fixture/enter"
     run bash -c '! grep -q ^role= ~/.config/dotfiles/machine.conf'
-    run bash -c 'printf "kali-study\nwork\n\ny\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/applied"
-    grep -Fq '[ OK ] Home setup complete.' "$fixture/applied"
+    run bash -c 'printf "kali-study\n\ny\n" | script -qec "DOTFILES_UI=plain .dotfiles/install" /dev/null' > "$fixture/applied"
+    grep -Fq 'Home setup complete.' "$fixture/applied"
     if grep -Fq 'Home setup complete.' "$fixture/menu" "$fixture/preview"; then exit 1; fi
     identity=work
   else
@@ -136,7 +136,7 @@ for distro in kali arch; do
     run bash -c '[[ $(< .config/dotfiles/machine.conf) == profile=personal ]]'
     if [[ $(run ls -A .config/nvim) != init.lua ]]; then echo 'FAIL: partial backup remained after failed install'; exit 1; fi
     run mv .config/nvim/init.lua original-init
-    run bash -c 'printf "\n\ny\nfixture@example.invalid\n" | script -qec ".dotfiles/install" /dev/null' > "$fixture/arch-install"
+    run bash -c 'printf "\n\ny\nfixture@example.invalid\n" | script -qec "DOTFILES_UI=plain .dotfiles/install" /dev/null' > "$fixture/arch-install"
     run bash -c '[[ $(git config --global --get user.email) == fixture@example.invalid ]]'
     grep -Fq 'Preparing your Git aliases and defaults...' "$fixture/arch-install"
     grep -Fq 'Applying changes to your home directory...' "$fixture/arch-install"
@@ -258,7 +258,7 @@ ZSHENV
     grep -Fq 'missing or duplicate child trace' "$fixture/diagnostic"
     echo 'PASS: audit rejected an ignored outside write and an incomplete trace'
     [[ $(cat "$fixture/outside") == control ]]
-    run bash -c 'cp ~/.config/dotfiles/machine.conf ~/before; printf "\n\n\nn\n" | script -qec ".dotfiles/install --forget-answers" /dev/null; cmp ~/before ~/.config/dotfiles/machine.conf' > "$fixture/reset"
+    run bash -c 'cp ~/.config/dotfiles/machine.conf ~/before; printf "\nn\n" | script -qec "DOTFILES_UI=plain .dotfiles/install --forget-answers" /dev/null; cmp ~/before ~/.config/dotfiles/machine.conf' > "$fixture/reset"
     run .dotfiles/install --no-private-hook --role default --yes
     run test -L .config/nvim/init.lua
     run bash -c 'mkdir -p ~/.config/ghostty; echo mine > ~/.config/ghostty/user-owned; .dotfiles/install --role kali-study --yes; test ! -L ~/.config/nvim/init.lua && grep -qx mine ~/.config/ghostty/user-owned'

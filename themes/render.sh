@@ -9,6 +9,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 flavor=mocha
 
+# Load shared CLI UI helpers when available.
+if [[ -r lib/io_handlers.sh ]]; then
+  DOTFILES="$PWD"
+  export DOTFILES
+  # shellcheck source=lib/io_handlers.sh
+  source lib/io_handlers.sh
+else
+  log_info() { printf '[ .. ] %s\n' "$1"; }
+  log_success() { printf '[ OK ] %s\n' "$1"; }
+  log_warn() { printf '[ !! ] %s\n' "$1"; }
+  log_error() { printf '[FAIL] %s\n' "$1"; }
+  ui_banner() { :; }
+  ui_footer() { :; }
+fi
+
 # template:output. For output#block, only the lines between the
 # "themes/render.sh: begin <block>" and "... end <block>" comments change.
 targets=(
@@ -17,6 +32,7 @@ targets=(
   themes/ghostty.conf.tera:.config/themes/catppuccin/ghostty.conf
   themes/regreet.css.tera:system_configs/etc/greetd/regreet.css
   themes/wayle-palette.toml.tera:.config/wayle/config.toml#palette
+  themes/cli-palette.env.tera:lib/ui/palette.env
 )
 
 mode='write'
@@ -27,9 +43,11 @@ case "${1:-}" in
 esac
 
 if ! command -v whiskers > /dev/null; then
-  echo 'whiskers not found; get it from https://github.com/catppuccin/whiskers/releases' >&2
+  log_error 'whiskers not found; get it from https://github.com/catppuccin/whiskers/releases' >&2
   exit 1
 fi
+
+ui_banner themes mauve "title:render" "flavor:$flavor" "mode:$mode"
 
 # Print FILE with the lines between the BLOCK markers replaced by FRAGMENT.
 splice() {
@@ -50,6 +68,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 stale=0
+updated=0
 for target in "${targets[@]}"; do
   template="${target%%:*}"
   output="${target#*:}"
@@ -66,14 +85,32 @@ for target in "${targets[@]}"; do
     cp "$tmp/rendered" "$tmp/new"
   fi
 
-  cmp -s "$tmp/new" "$output" && continue
+  if [[ -f "$output" ]] && cmp -s "$tmp/new" "$output"; then
+    continue
+  fi
   if [[ "$mode" == check ]]; then
-    echo "Out of date: $output (run themes/render.sh)" >&2
-    diff -u "$output" "$tmp/new" >&2 || true
+    log_warn "Out of date: $output (run themes/render.sh)" >&2
+    if [[ -f "$output" ]]; then
+      diff -u "$output" "$tmp/new" >&2 || true
+    fi
     stale=1
   else
+    mkdir -p "$(dirname "$output")"
     cp "$tmp/new" "$output"
-    echo "Wrote $output"
+    log_success "Wrote $output"
+    updated=$((updated + 1))
   fi
 done
+
+if [[ "$mode" == check ]]; then
+  if (( stale == 0 )); then
+    ui_footer 'Up to date' "All ${#targets[@]} Catppuccin $flavor theme files match."
+  fi
+else
+  if (( updated == 0 )); then
+    ui_footer 'Up to date' "All ${#targets[@]} Catppuccin $flavor theme files are current."
+  else
+    ui_footer 'Rendered' "Updated $updated of ${#targets[@]} Catppuccin $flavor theme files."
+  fi
+fi
 exit "$stale"

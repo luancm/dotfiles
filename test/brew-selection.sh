@@ -24,7 +24,7 @@ chmod +x "$fixture/bin/brew"
 export PATH="$fixture/bin:$PATH"
 # Supply a terminal on stdin on both BSD and Linux.
 for mode in Install Update; do
-  OSTYPE=darwin python3 - "$fixture/repo/setup-system" "$mode" <<'PY'
+  DOTFILES_UI=plain OSTYPE=darwin python3 - "$fixture/repo/setup-system" "$mode" <<'PY'
 import os, pty, subprocess, sys
 master, slave = pty.openpty()
 try:

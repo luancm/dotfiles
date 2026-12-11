@@ -2,11 +2,8 @@
 # The work/personal profile in machine.conf is independent of the install role.
 # shellcheck source=lib/machine_profile.sh
 source "$DOTFILES/lib/machine_profile.sh"
-
-linux_distribution_is() {
-    [[ $OSTYPE == linux* && -r /etc/os-release ]] &&
-        grep -Eq "^ID=($1|\"$1\"|'$1')$" /etc/os-release
-}
+# shellcheck source=lib/platform.sh
+source "$DOTFILES/lib/platform.sh"
 
 has_hyprland() {
     [[ $OSTYPE == linux* ]] &&
@@ -41,8 +38,8 @@ load_package_catalog() {
         reason=''
         case "$recipe" in
             brewfile) [[ $OSTYPE == darwin* ]] || reason='macOS only' ;;
-            docker) [[ $OSTYPE == darwin* ]] || command -v pacman >/dev/null || reason='macOS or pacman' ;;
-            yay) [[ $OSTYPE == linux* ]] && command -v pacman >/dev/null || reason='Linux with pacman' ;;
+            docker) [[ $OSTYPE == darwin* ]] || has_arch_pacman || reason='macOS or Arch-based Linux with pacman' ;;
+            yay) has_arch_pacman || reason='Requires Arch-based Linux with pacman' ;;
             pipewire|satty) has_hyprland || reason='Requires Hyprland' ;;
             session_management|wayle)
                 linux_distribution_is arch && command -v Hyprland >/dev/null && command -v yay >/dev/null ||
@@ -75,7 +72,7 @@ machine_role_summary() {
             printf '%s|%s|%s\n' \
                 'Personal Arch / Hyprland workstation' \
                 'zsh + auto-tmux, full CLI/desktop configs, git & agents' \
-                'Full CLI + desktop packages, docker/yay & Hyprland recipes' ;;
+                'CLI and desktop packages with optional Arch and Hyprland recipes' ;;
         mac-work)
             printf '%s|%s|%s\n' \
                 'Work macOS laptop (Rex, no tmux)' \
@@ -139,7 +136,7 @@ machine_role_detail() {
             printf '%s|%s|%s\n' \
                 'zsh/zshrc.symlink (tmux: auto-attach)' \
                 'CLI/desktop configs (opencode on personal) · git, agents' \
-                'full CLI + desktop packages, docker/yay & Hyprland recipes' ;;
+                'CLI and desktop packages with optional Arch and Hyprland recipes' ;;
         headless-ssh)
             printf '%s|%s|%s\n' \
                 'zsh/profiles/headless-ssh.zsh (manual tmux)' \

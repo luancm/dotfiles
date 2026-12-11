@@ -160,6 +160,9 @@ while (( step <= 3 )); do
                 selection_mode=$mode
             fi
             ui_trail 2 '1. Mode' '2. Packages & recipes' '3. Confirm'
+            if (( ${#unavailable_packages[@]} )); then
+                ui_kv 'Unavailable here' "${unavailable_packages[*]}" yellow
+            fi
             rc=0
             if ui_can_use_raw_keys; then
                 pick_system_choices "$(( 1 - mode_fixed ))" || rc=$?

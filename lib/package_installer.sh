@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 
 source "$DOTFILES/lib/io_handlers.sh"
+# shellcheck source=lib/platform.sh
+source "$DOTFILES/lib/platform.sh"
 
-# Detect package manager and set variable.
-# Priority: yay > pacman > apt > brew (Linuxbrew loses to apt intentionally).
-if command -v yay > /dev/null; then
-    PKG_MANAGER="yay"
-    PKG_INSTALL="yay -S --needed --noconfirm"
-    PKG_CHECK="yay -Qi"
-elif command -v pacman > /dev/null; then
-    PKG_MANAGER="pacman"
-    PKG_INSTALL="sudo pacman -S --needed --noconfirm"
-    PKG_CHECK="pacman -Qi"
+# A pacman or yay executable can also be present on an APT host.
+if has_arch_pacman; then
+    if command -v yay >/dev/null; then
+        PKG_MANAGER="yay"
+        PKG_INSTALL="yay -S --needed --noconfirm"
+        PKG_CHECK="yay -Qi"
+    else
+        PKG_MANAGER="pacman"
+        PKG_INSTALL="sudo pacman -S --needed --noconfirm"
+        PKG_CHECK="pacman -Qi"
+    fi
 elif command -v apt > /dev/null; then
     PKG_MANAGER="apt"
     PKG_INSTALL="sudo DEBIAN_FRONTEND=noninteractive apt install -y"

@@ -497,6 +497,13 @@ case_package_catalog() {
     fail "Kali install recipe availability is incorrect"
   load_package_catalog update
   [[ ${#available_recipes[@]} == 0 ]] || fail "Linux update must not run install recipes"
+
+  # A derivative with ID_LIKE=arch also supports the AUR recipe.
+  linux_distribution_is() { [[ $1 == arch && ${2:-} == family ]]; }
+  pacman() { :; }
+  load_machine_role headless-ssh personal install
+  load_package_catalog install
+  [[ " ${available_recipes[*]} " == *' yay '* ]] || fail "Arch derivatives with pacman should offer yay"
 }
 
 case_ui_and_wizard_suite() {

@@ -22,18 +22,23 @@ cat > "$fixture/bin/apt-cache" <<'STUB'
 [[ $1 == show && ( $2 == zsh || $2 == luarocks ) ]]
 STUB
 chmod +x "$fixture/bin/sudo" "$fixture/bin/apt-cache"
+# Foreign tools can appear on a Kali workstation's PATH.
+ln -s /bin/false "$fixture/bin/pacman"
+ln -s /bin/false "$fixture/bin/yay"
 export PATH="$fixture/bin:$PATH"
 "$root/setup-system" update --role default --preview > "$fixture/out"
 grep -Eq '(^| )starship( |$)' "$fixture/out"
 grep -Fxq 'System actions: none' "$fixture/out"
 XDG_CURRENT_DESKTOP=Hyprland "$root/setup-system" install --role default --preview > "$fixture/out"
 grep -Eq '(^| )atuin-import( |$)' "$fixture/out"
-for recipe in session_management wayle; do
+for recipe in yay session_management wayle; do
   grep -Eq "^Unavailable: $recipe \\(.+\\)" "$fixture/out"
   if sed -n '/^System actions:/,$p' "$fixture/out" | grep -v '^Unavailable:' | grep -Eq "(^| )$recipe( |$)"; then exit 1; fi
 done
 system_menu() { script -qec "DOTFILES_UI=plain bash '$root/setup-system'" /dev/null > "$fixture/out"; }
-printf 'Install\nzsh\nn\n' | system_menu
+printf 'Install\nyay\nzsh\nn\n' | system_menu
+grep -Eq '^Unavailable here: .*\byay\b' "$fixture/out"
+grep -Fq 'Unavailable action: yay' "$fixture/out"
 [[ ! -e $CALLS ]]
 printf 'Install\nzsh\ny\n' | system_menu
 grep -Fqx 'DEBIAN_FRONTEND=noninteractive apt install -y zsh' "$CALLS"

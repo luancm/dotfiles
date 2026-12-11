@@ -778,9 +778,11 @@ _ui_multiselect_menu() {
         _ui_box_row_err $(( 3 + ${#hint_trunc} )) "   ${p_ov0}${hint_trunc}${UI_RESET}"
 
         local end=$(( offset + max_vis ))
-        local row_label tag_str tag_len box avail_lbl row_str row_vis tag_text
+        local row_label tag_str tag_len box avail_lbl row_str row_vis tag_text tag_color
+        local detail=$status_msg tag_limit=$(( _UI_INNER_W - 19 ))
         for (( i = offset; i < end; i++ )); do
             tag_text=${tags[$i]}
+            tag_color=$p_ov0
             if (( i == group )); then
                 if (( expanded )); then
                     box="${p_peach} ▾ ${UI_RESET}"
@@ -791,6 +793,13 @@ _ui_multiselect_menu() {
                 fi
             elif (( checked[i] < 0 )); then
                 box="${p_ov0}[–]${UI_RESET}"
+                tag_color=$p_yellow
+                tag_text="Unavailable${tag_text:+ · $tag_text}"
+                if (( ${#tag_text} > tag_limit )); then
+                    tag_text='Unavailable'
+                    # Keep the status readable; show the reason on focus.
+                    if (( i == idx )); then detail=${tags[$i]}; fi
+                fi
             elif (( checked[i] )); then
                 box="${UI_BOLD}${p_green}[✓]${UI_RESET}"
             else
@@ -799,10 +808,10 @@ _ui_multiselect_menu() {
             tag_str=''
             tag_len=0
             if [[ -n "$tag_text" ]]; then
-                if (( ${#tag_text} > _UI_INNER_W - 21 )); then
-                    tag_text="$(_ui_truncate "$tag_text" $(( _UI_INNER_W - 21 )))"
+                if (( ${#tag_text} > tag_limit )); then
+                    tag_text="$(_ui_truncate "$tag_text" "$tag_limit")"
                 fi
-                tag_str="  ${p_ov0}${tag_text}${UI_RESET}"
+                tag_str="  ${tag_color}${tag_text}${UI_RESET}"
                 tag_len=$(( ${#tag_text} + 2 ))
             fi
             avail_lbl=$(( _UI_INNER_W - 9 - tag_len ))
@@ -823,9 +832,9 @@ _ui_multiselect_menu() {
         done
 
         # Reserved footer row inside box for warnings or scroll indicators.
-        if [[ -n "$status_msg" ]]; then
+        if [[ -n "$detail" ]]; then
             local s_trunc
-            s_trunc="$(_ui_truncate "$status_msg" $(( _UI_INNER_W - 5 )))"
+            s_trunc="$(_ui_truncate "$detail" $(( _UI_INNER_W - 4 )))"
             _ui_box_row_err $(( 4 + ${#s_trunc} )) \
                 "  ${UI_BOLD}${p_yellow}! ${s_trunc}${UI_RESET}"
         elif (( max_vis < visible_count )); then

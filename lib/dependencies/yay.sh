@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # If on Arch, optionally install yay (AUR helper).
-if ! command -v pacman > /dev/null; then
+if ! has_arch_pacman; then
 	return 0
 fi
 

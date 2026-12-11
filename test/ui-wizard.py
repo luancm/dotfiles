@@ -1050,7 +1050,7 @@ class SetupSystemWizardPtyTests(unittest.TestCase):
             env = self._env(Path(tmp), Path(tmp))
             steps = [
                 (b'2 other packages', b' j'),  # Uncheck base, move onto disclosure.
-                (b'extra-tool', b'j j '),      # Check extra, attempt unavailable.
+                ('Unavailable · Linux only'.encode(), b'j j '),  # Visible before attempting a toggle.
                 (b'desktop-tool unavailable', b'h\r'),  # Collapse and confirm.
             ]
             code, transcript, selected = run_pty(
@@ -1070,6 +1070,23 @@ class SetupSystemWizardPtyTests(unittest.TestCase):
             )
             self.assertEqual(code, 0, transcript.decode(errors='replace'))
             self.assertEqual(selected.split(), [b'base', b'extra'])
+
+    def test_narrow_picker_marks_yay_unavailable_before_toggle(self):
+        # A forced keyboard menu on a monochrome terminal, with room for
+        # the status on each row and the focused item's reason in the footer.
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(Path(tmp), Path(tmp))
+            env['TERM'] = 'dumb'
+            script = 'stty cols 36 rows 18; source ./lib/io_handlers.sh; ui_multiselect_menu 0 0 Packages Selected "$@"'
+            code, transcript, selected = run_pty(
+                ['bash', '-c', script, 'test-picker', 'zsh|1|zsh|package',
+                 '|group|1 other package|', 'yay|disabled|yay|Requires Arch Linux'],
+                [(b'expand', b'j'), (b'yay  Unavailable', b'j'),
+                 (b'Requires Arch Linux', b'\r')],
+                env=env, cwd=ROOT, capture_stdout_pipe=True,
+            )
+            self.assertEqual(code, 0, transcript.decode(errors='replace'))
+            self.assertEqual(selected.split(), [b'zsh'])
 
     def test_install_accepts_role_packages_as_defaults(self):
         for ui in ('pills', 'plain'):

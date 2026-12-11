@@ -28,7 +28,8 @@ DOTFILES_UI=plain ./install              # use plain text menus
 Run `./setup-system install` to choose software. Your profile's packages appear
 first and are checked. Press Space to change a selection. Move down to **other
 packages & recipes** to expand the list, then press Enter to review and choose
-**Apply**. Platform-specific items show what they require. In the plain menu,
+**Apply**. **Unavailable here** lists items your host cannot run. Expand the
+list to see each item's platform requirement. In the plain menu,
 type `more` to browse or enter changes such as `+wget -tmux`. The catalog uses
 the shared [package list](lib/tools.list). On macOS, the optional
 [Brewfile](homebrew/Brewfile) recipe applies the bundle.

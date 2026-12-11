@@ -651,7 +651,8 @@ _ui_select_menu() {
 }
 
 # Usage: selected=$(_ui_multiselect_menu <allow_back:0|1> <allow_empty:0|1> <title> <summary_label> <item1> [<item2> ...])
-# Each item is "id|state|label" (state is 1=checked, 0=unchecked; optional "|tag" at end).
+# Each item is "id|state|label|tag" (tag optional; states 1, 0 or disabled).
+# An optional "|group|label|" row folds all remaining items beneath it.
 # Outputs space-separated selected ids on stdout.
 # Returns: 0=confirmed, 2=back (when allow_back=1), 130=cancel/EOF.
 _ui_multiselect_menu() {
@@ -662,7 +663,7 @@ _ui_multiselect_menu() {
     (( count > 0 )) || return 1
 
     local ids=() checked=() labels=() tags=()
-    local item rest id st lbl tag
+    local item rest id st lbl tag group=-1 selectable_count=$count
     for item in "${raw_items[@]}"; do
         id="${item%%|*}"
         rest="${item#*|}"
@@ -681,12 +682,13 @@ _ui_multiselect_menu() {
             lbl="$id"
             tag=''
         fi
+        if [[ "$st" == group ]]; then group=${#ids[@]}; fi
         ids+=("$id")
-        if [[ "$st" == "1" || "$st" == "yes" ]]; then
-            checked+=(1)
-        else
-            checked+=(0)
-        fi
+        case "$st" in
+            group|disabled) checked+=(-1); selectable_count=$((selectable_count - 1)) ;;
+            1|yes) checked+=(1) ;;
+            *) checked+=(0) ;;
+        esac
         labels+=("$lbl")
         tags+=("$tag")
     done
@@ -714,40 +716,46 @@ _ui_multiselect_menu() {
     local bar
     bar="$(_ui_repeat_char '─' "$_UI_INNER_W")"
 
-    # Viewport height: cap only when terminal reports a real row height smaller than the list.
-    local max_vis="$count"
+    local budget=$count
     if (( _UI_TERM_ROWS > 0 )); then
-        local budget=$(( _UI_TERM_ROWS - 9 ))
-        if (( budget < 6 )); then budget=6; fi
-        if (( count > budget )); then
-            max_vis="$budget"
-        fi
+        budget=$(( _UI_TERM_ROWS - 9 ))
+        if (( budget < 1 )); then budget=1; fi
     fi
 
     _ui_raw_enter || return 3
 
-    local idx=0 offset=0 drawn=0 status_msg=''
-    # Top(1) + Header(1) + Hint(1) + Visible rows(max_vis) + Footer/status(1) + Bottom(1)
-    local total_lines=$(( max_vis + 5 ))
+    local idx=0 offset=0 total_lines=0 status_msg=''
+    local expanded=0 visible_count=$count sel_count=0
 
     _ui_ms_draw() {
-        if (( drawn )); then
+        visible_count=$count
+        if (( group >= 0 && ! expanded )); then visible_count=$((group + 1)); fi
+        local max_vis=$visible_count
+        if (( max_vis > budget )); then max_vis=$budget; fi
+        if (( total_lines )); then
             printf '\033[%dA\r' "$total_lines" >&2
+            if (( max_vis + 5 < total_lines )); then printf '\033[J' >&2; fi
         fi
+        total_lines=$((max_vis + 5))
+        # Reveal one child immediately when the disclosure row receives focus.
+        local bottom=$idx
+        if (( idx == group && expanded && idx + 1 < count && max_vis > 1 )); then bottom=$((idx + 1)); fi
         if (( idx < offset )); then
             offset="$idx"
-        elif (( idx >= offset + max_vis )); then
-            offset=$(( idx - max_vis + 1 ))
+        elif (( bottom >= offset + max_vis )); then
+            offset=$(( bottom - max_vis + 1 ))
         fi
+        if (( offset + max_vis > visible_count )); then offset=$((visible_count - max_vis)); fi
 
-        local i sel_count=0
+        local i
+        sel_count=0
         for (( i = 0; i < count; i++ )); do
-            if (( checked[i] )); then sel_count=$((sel_count + 1)); fi
+            if (( checked[i] == 1 )); then sel_count=$((sel_count + 1)); fi
         done
 
         printf '\033[2K  %s╭%s╮%s\n' "$_UI_C_SURF1" "$bar" "$UI_RESET" >&2
 
-        local count_txt="(${sel_count}/${count} selected)"
+        local count_txt="(${sel_count}/${selectable_count} selected)"
         local t_max=$(( _UI_INNER_W - qbadge_vis - ${#count_txt} - 5 ))
         if (( t_max < 10 )); then t_max=10; fi
         local t_trunc h_left h_left_vis h_gap h_pad='' h_row h_vis
@@ -770,18 +778,32 @@ _ui_multiselect_menu() {
         _ui_box_row_err $(( 3 + ${#hint_trunc} )) "   ${p_ov0}${hint_trunc}${UI_RESET}"
 
         local end=$(( offset + max_vis ))
-        local row_label tag_str tag_len box avail_lbl row_str row_vis
+        local row_label tag_str tag_len box avail_lbl row_str row_vis tag_text
         for (( i = offset; i < end; i++ )); do
-            if (( checked[i] )); then
+            tag_text=${tags[$i]}
+            if (( i == group )); then
+                if (( expanded )); then
+                    box="${p_peach} ▾ ${UI_RESET}"
+                    tag_text='← collapse'
+                else
+                    box="${p_peach} ▸ ${UI_RESET}"
+                    tag_text='→ expand'
+                fi
+            elif (( checked[i] < 0 )); then
+                box="${p_ov0}[–]${UI_RESET}"
+            elif (( checked[i] )); then
                 box="${UI_BOLD}${p_green}[✓]${UI_RESET}"
             else
                 box="${p_ov0}[ ]${UI_RESET}"
             fi
             tag_str=''
             tag_len=0
-            if [[ -n "${tags[$i]}" ]]; then
-                tag_str="  ${p_ov0}${tags[$i]}${UI_RESET}"
-                tag_len=$(( ${#tags[$i]} + 2 ))
+            if [[ -n "$tag_text" ]]; then
+                if (( ${#tag_text} > _UI_INNER_W - 21 )); then
+                    tag_text="$(_ui_truncate "$tag_text" $(( _UI_INNER_W - 21 )))"
+                fi
+                tag_str="  ${p_ov0}${tag_text}${UI_RESET}"
+                tag_len=$(( ${#tag_text} + 2 ))
             fi
             avail_lbl=$(( _UI_INNER_W - 9 - tag_len ))
             if (( avail_lbl < 10 )); then avail_lbl=10; fi
@@ -790,7 +812,7 @@ _ui_multiselect_menu() {
             if (( i == idx )); then
                 row_str=" ${UI_BOLD}${p_peach}❯${UI_RESET} ${box} ${UI_BOLD}${p_mauve}${row_label}${UI_RESET}${tag_str}"
                 row_vis=$(( 7 + ${#row_label} + tag_len ))
-            elif (( checked[i] )); then
+            elif (( checked[i] == 1 )); then
                 row_str="   ${box} ${p_text}${row_label}${UI_RESET}${tag_str}"
                 row_vis=$(( 7 + ${#row_label} + tag_len ))
             else
@@ -806,8 +828,8 @@ _ui_multiselect_menu() {
             s_trunc="$(_ui_truncate "$status_msg" $(( _UI_INNER_W - 5 )))"
             _ui_box_row_err $(( 4 + ${#s_trunc} )) \
                 "  ${UI_BOLD}${p_yellow}! ${s_trunc}${UI_RESET}"
-        elif (( max_vis < count )); then
-            local above="$offset" below=$(( count - end ))
+        elif (( max_vis < visible_count )); then
+            local above="$offset" below=$(( visible_count - end ))
             local scroll_txt="▲ ${above} above · ▼ ${below} below"
             _ui_box_row_err $(( 3 + ${#scroll_txt} )) \
                 "   ${p_ov0}${scroll_txt}${UI_RESET}"
@@ -816,7 +838,6 @@ _ui_multiselect_menu() {
         fi
 
         printf '\033[2K  %s╰%s╯%s\n' "$_UI_C_SURF1" "$bar" "$UI_RESET" >&2
-        drawn=1
     }
 
     _ui_ms_draw
@@ -825,29 +846,45 @@ _ui_multiselect_menu() {
         status_msg=''
         case "$_UI_KEY" in
             UP)
-                idx=$(( (idx - 1 + count) % count ))
+                idx=$(( (idx - 1 + visible_count) % visible_count ))
                 _ui_ms_draw
                 ;;
             DOWN)
-                idx=$(( (idx + 1) % count ))
+                if (( idx == group )); then visible_count=$count; expanded=1; fi
+                idx=$(( (idx + 1) % visible_count ))
+                if (( idx == group )); then expanded=1; fi
                 _ui_ms_draw
                 ;;
             SPACE)
-                checked[idx]=$(( 1 - checked[idx] ))
+                if (( idx == group )); then
+                    expanded=$((1 - expanded))
+                elif (( checked[idx] < 0 )); then
+                    status_msg="${labels[$idx]} unavailable: ${tags[$idx]}"
+                else
+                    checked[idx]=$(( 1 - checked[idx] ))
+                fi
                 _ui_ms_draw
                 ;;
             TOGGLE_ALL)
-                local all_on=1 i
+                local target=$(( sel_count < selectable_count )) i
                 for (( i = 0; i < count; i++ )); do
-                    if (( ! checked[i] )); then all_on=0; break; fi
-                done
-                local target=$(( 1 - all_on ))
-                for (( i = 0; i < count; i++ )); do
-                    checked[i]=$target
+                    if (( checked[i] >= 0 )); then
+                        if (( group >= 0 && i > group && target && ! checked[i] )); then expanded=1; fi
+                        checked[i]=$target
+                    fi
                 done
                 _ui_ms_draw
                 ;;
+            RIGHT)
+                if (( idx == group )); then expanded=1; _ui_ms_draw; fi
+                ;;
             LEFT|BACK)
+                if [[ "$_UI_KEY" == LEFT ]] && (( expanded && idx >= group )); then
+                    expanded=0
+                    idx=$group
+                    _ui_ms_draw
+                    continue
+                fi
                 if [[ "$allow_back" == "1" ]]; then
                     printf '\033[%dA\r\033[J' "$total_lines" >&2
                     _ui_raw_leave
@@ -857,7 +894,7 @@ _ui_multiselect_menu() {
             ENTER)
                 local result=() i
                 for (( i = 0; i < count; i++ )); do
-                    if (( checked[i] )); then result+=("${ids[$i]}"); fi
+                    if (( checked[i] == 1 )); then result+=("${ids[$i]}"); fi
                 done
                 if (( ${#result[@]} == 0 )) && [[ "$allow_empty" != "1" ]]; then
                     status_msg='Select at least one item with Space (or press a for all, q to cancel)'

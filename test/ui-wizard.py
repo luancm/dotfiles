@@ -566,7 +566,7 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertIn(b'$HOME    ', transcript)
             self.assertIn(b'system   ', transcript)
             # Detail card updated to cyber-study-lab's system scope on arrow move.
-            self.assertIn(b'minimal packages only (zsh, starship)', transcript)
+            self.assertIn(b'terminal tools (nvim, rg, fd, fzf', transcript)
             # 4 items + 8 chrome/detail lines = 12 lines redrawn cleanly via CSI 12 A.
             self.assertIn(b'\x1b[12A', transcript)
             # `default` is hidden from fresh installs.
@@ -867,7 +867,8 @@ with patch.object(home_setup, 'ROOT', fake_root), \\
             )
             self.assertEqual(code, 0, transcript.decode(errors='replace'))
             self.assertIn(b'Home setup complete', transcript)
-            self.assertIn(b'3 applied', transcript)
+            self.assertIn(b'4 applied', transcript)
+            self.assertTrue((home / '.config/nvim/init.lua').is_symlink())
             conf = (home / '.config/dotfiles/machine.conf').read_text(encoding='utf-8')
             self.assertIn('role=cyber-study-lab', conf)
             self.assertIn('profile=personal', conf)
@@ -1038,6 +1039,93 @@ class SetupSystemWizardPtyTests(unittest.TestCase):
             'DOTFILES_UI': ui,
         }
 
+    def test_grouped_picker_selects_hidden_packages_and_skips_unavailable(self):
+        items = [
+            'base|1|base|package', '|group|2 other packages|',
+            'extra|0|extra-tool|package', 'desktop|disabled|desktop-tool|Linux only',
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = 'source ./lib/io_handlers.sh; ui_multiselect_menu 1 0 Packages Selected "$@"'
+            argv = ['bash', '-c', script, 'test-picker', *items]
+            env = self._env(Path(tmp), Path(tmp))
+            steps = [
+                (b'2 other packages', b' j'),  # Uncheck base, move onto disclosure.
+                (b'extra-tool', b'j j '),      # Check extra, attempt unavailable.
+                (b'desktop-tool unavailable', b'h\r'),  # Collapse and confirm.
+            ]
+            code, transcript, selected = run_pty(
+                argv, steps, env=env, cwd=ROOT, capture_stdout_pipe=True,
+            )
+            self.assertEqual(code, 0, transcript.decode(errors='replace'))
+            self.assertEqual(selected.split(), [b'extra'])
+            collapsed, expanded = transcript.split('▾'.encode(), 1)
+            self.assertNotIn(b'extra-tool', collapsed)
+            self.assertIn(b'extra-tool', expanded)
+            self.assertIn(b'Linux only', expanded)
+
+            # Toggle all while collapsed. Hidden eligible items count, disabled rows do not.
+            code, transcript, selected = run_pty(
+                argv, [(b'(1/2 selected)', b'a'), (b'(2/2 selected)', b'\r')],
+                env=env, cwd=ROOT, capture_stdout_pipe=True,
+            )
+            self.assertEqual(code, 0, transcript.decode(errors='replace'))
+            self.assertEqual(selected.split(), [b'base', b'extra'])
+
+    def test_install_accepts_role_packages_as_defaults(self):
+        for ui in ('pills', 'plain'):
+            with self.subTest(ui=ui), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                env = self._env(root, root, ui=ui)
+                if ui == 'pills':
+                    accept = (b'Space toggle', b'\r')
+                else:
+                    accept = (b'Enter to continue', b'\n')
+                steps = [accept]
+                if ui == 'plain':
+                    steps.extend([
+                        (b'Apply these system actions?', b'b\n'),
+                        (b'Enter to continue', b'+luarocks -tmux\n'),
+                    ])
+                steps.append((b'Apply these system actions?', b'n\n'))
+                code, transcript, _ = run_pty(
+                    ['bash', str(ROOT / 'setup-system'), 'install', '--role', 'headless-ssh'],
+                    steps, env=env,
+                )
+                self.assertEqual(code, 0, transcript.decode(errors='replace'))
+                # The confirmation names the full package set, without adding optional recipes.
+                confirmed = transcript.split(b'Confirm install', 1)[1].split(b'Apply these system actions?')[0]
+                self.assertIn(b'curl openssh zsh neovim ripgrep fd fzf', confirmed)
+                self.assertNotIn(b'git_tools', confirmed)
+                if ui == 'plain':
+                    edited = transcript.rsplit(b'Confirm install', 1)[1].split(b'Apply these system actions?')[0]
+                    self.assertIn(b'curl openssh zsh neovim ripgrep fd fzf', edited)
+                    self.assertIn(b'luarocks', edited)
+                    self.assertNotIn(b'tmux', edited)
+
+    def test_setup_system_edits_defaults_and_keeps_extra_when_reopened(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            steps = [
+                # Uncheck curl, move down through the eleven headless package defaults.
+                (b'Space toggle', b' ' + b'j' * 11),
+                (b'luarocks', b'j \r'),
+                (b'Apply these system actions?', b'b'),
+                (b'Space toggle', b'\r'),
+                (b'Apply these system actions?', b'n'),
+            ]
+            code, transcript, _ = run_pty(
+                ['bash', str(ROOT / 'setup-system'), 'install', '--role', 'headless-ssh'],
+                steps, env=self._env(root, root),
+            )
+            self.assertEqual(code, 0, transcript.decode(errors='replace'))
+            confirmations = transcript.split(b'Confirm install')[1:]
+            self.assertEqual(len(confirmations), 2)
+            for frame in confirmations:
+                confirmed = frame.split(b'Apply these system actions?')[0]
+                self.assertIn(b'openssh zsh neovim', confirmed)
+                self.assertIn(b'luarocks', confirmed)
+                self.assertNotIn(b'curl', confirmed)
+
     def test_setup_system_arrow_keys_multiselect_and_back_navigation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -1062,14 +1150,11 @@ class SetupSystemWizardPtyTests(unittest.TestCase):
                 # After guard warning: Down, Down (curl -> openssh -> zsh), Space selects zsh, Enter
                 (b'Select at least one item', b'\x1b[B\x1b[B \r'),
                 # Step 3: Right, Right -> ← Edit selection + Enter -> back to Step 2
-                (b'Apply these system actions?', b'\x1b[C\x1b[C\r'),
-                # Step 2 preserves prior selection (1/11 selected); test 'a' toggle all/none,
-                # then re-select zsh and press Enter to return to Step 3.
-                (b'(1/11 selected)', b'a'),
-                (b'(11/11 selected)', b'a'),
-                (b'(0/11 selected)', b'\x1b[B\x1b[B \r'),
+                (b'Enter = cancel', b'\x1b[C\x1b[C\r'),
+                # Returning from confirmation preserves the single selected package.
+                (b'(1/', b'\r'),
                 # Step 3: Enter selects default Cancel -> clean exit 0
-                (b'Apply these system actions?', b'\r'),
+                (b'Enter = cancel', b'\r'),
             ]
             code, transcript, _ = run_pty(
                 ['bash', str(ROOT / 'setup-system'), '--role', 'headless-ssh'],
@@ -1094,12 +1179,13 @@ class SetupSystemWizardPtyTests(unittest.TestCase):
                 stub.chmod(0o755)
             steps = [
                 (b'System setup', b'install\n'),
-                (b'Press Enter to cancel.', b'b\n'),
-                (b'System setup', b'update\n'),
-                (b'Press Enter to cancel.', b'definitely-not-an-action\n'),
-                (b'Unavailable action: definitely-not-an-action', b'zsh\n'),
+                (b'Enter to continue', b'b\n'),
+                (b'System setup', b'install\n'),
+                (b'Enter to continue', b'more\n'),
+                (b'luarocks', b'definitely-not-an-action\n'),
+                (b'Unavailable action: definitely-not-an-action', b'tmux luarocks\n'),
                 (b'Apply these system actions?', b'b\n'),
-                (b'Press Enter to cancel.', b'zsh\n'),
+                (b'Enter to continue', b'\n'),
                 (b'Apply these system actions?', b'n\n'),
             ]
             code, transcript, _ = run_pty(
@@ -1108,6 +1194,7 @@ class SetupSystemWizardPtyTests(unittest.TestCase):
                 env=self._env(home, bin_dir, ui='plain'),
             )
             self.assertEqual(code, 0, transcript.decode(errors='replace'))
+            self.assertEqual(transcript.count(b'Selected for install: tmux luarocks'), 2)
             self.assertFalse(calls.exists())
 
     def test_setup_system_ctrl_c_and_eof_restore_tty_and_exit_130(self):

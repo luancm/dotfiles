@@ -87,7 +87,7 @@ for distro in kali arch; do
     run .dotfiles/install --preview > "$fixture/legacy"
     grep -Fxq '[ .. ] Machine role: default' "$fixture/legacy"
     run .dotfiles/setup-system --preview --role kali-study > "$fixture/system"
-    grep -qx 'System packages: zsh starship' "$fixture/system"
+    grep -Fq 'System packages: curl openssh zsh neovim ripgrep fd fzf zoxide tmux' "$fixture/system"
     run bash /remote/test/system-role.sh
     touch "$fixture/disabled"
     extra_mounts=(--ro-bind "$fixture/disabled" "$(command -v starship)")
@@ -106,7 +106,7 @@ for distro in kali arch; do
       echo 'FAIL: setup accepted an outside output file'; exit 1
     fi
     run .dotfiles/install --preview --role kali-study > "$fixture/preview"
-    grep -Fxq '[ .. ] System packages: zsh starship' "$fixture/preview"
+    grep -Fq '[ .. ] System packages: curl openssh zsh neovim ripgrep fd fzf zoxide tmux' "$fixture/preview"
     if grep -v '^\[ \.\. \] ' "$fixture/preview"; then exit 1; fi
     run bash -c 'printf "kali-study\ny\n\n\n\nn\n" | script -qec "DOTFILES_UI=plain .dotfiles/install" /dev/null' > "$fixture/menu"
     grep -Fq 'Create an SSH key pair at ~/.ssh/id_ed25519 if missing?' "$fixture/menu"
@@ -261,7 +261,7 @@ ZSHENV
     run bash -c 'cp ~/.config/dotfiles/machine.conf ~/before; printf "\nn\n" | script -qec "DOTFILES_UI=plain .dotfiles/install --forget-answers" /dev/null; cmp ~/before ~/.config/dotfiles/machine.conf' > "$fixture/reset"
     run .dotfiles/install --no-private-hook --role default --yes
     run test -L .config/nvim/init.lua
-    run bash -c 'mkdir -p ~/.config/ghostty; echo mine > ~/.config/ghostty/user-owned; .dotfiles/install --role kali-study --yes; test ! -L ~/.config/nvim/init.lua && grep -qx mine ~/.config/ghostty/user-owned'
+    run bash -c 'mkdir -p ~/.config/ghostty; echo mine > ~/.config/ghostty/user-owned; .dotfiles/install --role kali-study --yes; test -L ~/.config/nvim/init.lua && test ! -L ~/.config/ghostty/config && grep -qx mine ~/.config/ghostty/user-owned'
   fi
   # Git metadata belongs to the standalone clone. Even a readable external
   # metadata file must be identified before Git starts a fetch.

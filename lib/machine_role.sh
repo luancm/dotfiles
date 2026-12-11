@@ -13,15 +13,49 @@ has_hyprland() {
         { [[ ${XDG_CURRENT_DESKTOP:-} == *Hyprland* ]] || command -v Hyprland >/dev/null; }
 }
 
-_load_tools_list_packages() {
-    local key _ package os
+load_package_catalog() {
+    local operation=${1:-install} key _ package os recipe reason
+    local -A defaults=()
+    extra_packages=()
+    unavailable_packages=()
+    unavailable_reasons=()
+    for package in "${role_packages[@]}"; do defaults[$package]=1; done
     while read -r key _ package os _; do
         [[ -n $key && $key != \#* ]] || continue
-        [[ $os != linux || $OSTYPE == linux* ]] || continue
-        [[ $os != mac || $OSTYPE == darwin* ]] || continue
-        role_packages+=("$package")
+        [[ -z ${defaults[$package]:-} ]] || continue
+        case "$os:$OSTYPE" in
+            all:*|linux:linux*|mac:darwin*) extra_packages+=("$package") ;;
+            linux:*) unavailable_packages+=("$package"); unavailable_reasons+=('Linux only') ;;
+            mac:*) unavailable_packages+=("$package"); unavailable_reasons+=('macOS only') ;;
+        esac
     done < "$DOTFILES/lib/tools.list"
-    role_packages+=(starship)
+    if [[ -z ${defaults[starship]:-} ]]; then extra_packages+=(starship); fi
+
+    available_recipes=()
+    local platform_recipes=(brewfile)
+    if [[ $operation == install ]]; then
+        available_recipes=(build_tools git_tools go nvm sesh atuin-import tmux-plugins zsh-login)
+        platform_recipes+=(docker yay pipewire satty session_management wayle)
+    fi
+    for recipe in "${platform_recipes[@]}"; do
+        reason=''
+        case "$recipe" in
+            brewfile) [[ $OSTYPE == darwin* ]] || reason='macOS only' ;;
+            docker) [[ $OSTYPE == darwin* ]] || command -v pacman >/dev/null || reason='macOS or pacman' ;;
+            yay) [[ $OSTYPE == linux* ]] && command -v pacman >/dev/null || reason='Linux with pacman' ;;
+            pipewire|satty) has_hyprland || reason='Requires Hyprland' ;;
+            session_management|wayle)
+                linux_distribution_is arch && command -v Hyprland >/dev/null && command -v yay >/dev/null ||
+                    reason='Arch, Hyprland and yay'
+                ;;
+        esac
+        if [[ -z $reason ]]; then
+            available_recipes+=("$recipe")
+        else
+            unavailable_packages+=("$recipe")
+            unavailable_reasons+=("$reason")
+        fi
+    done
 }
 
 # Identity hint suggested when choosing a role interactively and identity is unset.
@@ -55,13 +89,13 @@ machine_role_summary() {
         cyber-study-lab)
             printf '%s|%s|%s\n' \
                 'Study / lab VM (keep host desktop)' \
-                'kali-study.zsh appended to ~/.zshrc, manual tmux, private ~/.localrc' \
-                'Minimal packages only (zsh, starship)' ;;
+                'Kali zshrc + manual tmux, atuin/nvim/themes/tmux configs' \
+                'Terminal tools (nvim, rg, fd, fzf, zoxide, tmux, atuin)' ;;
         kali-study)
             printf '%s|%s|%s\n' \
                 'Kali study VM (compat alias for cyber-study-lab)' \
-                'kali-study.zsh appended to ~/.zshrc, manual tmux, private ~/.localrc' \
-                'Minimal packages only (zsh, starship)' ;;
+                'Kali zshrc + manual tmux, atuin/nvim/themes/tmux configs' \
+                'Terminal tools (nvim, rg, fd, fzf, zoxide, tmux, atuin)' ;;
         default)
             printf '%s|%s|%s\n' \
                 'Classic OS-adaptive profile (backward compatible)' \
@@ -114,13 +148,13 @@ machine_role_detail() {
         cyber-study-lab)
             printf '%s|%s|%s\n' \
                 'zsh/profiles/kali-study.zsh -> ~/.zshrc (manual tmux)' \
-                'private ~/.localrc only (keeps host desktop untouched)' \
-                'minimal packages only (zsh, starship)' ;;
+                'atuin, nvim, themes, tmux · private ~/.localrc' \
+                'terminal tools (nvim, rg, fd, fzf, zoxide, tmux, atuin)' ;;
         kali-study)
             printf '%s|%s|%s\n' \
                 'zsh/profiles/kali-study.zsh -> ~/.zshrc (manual tmux)' \
-                'private ~/.localrc only (compat alias for cyber-study-lab)' \
-                'minimal packages only (zsh, starship)' ;;
+                'atuin, nvim, themes, tmux · private ~/.localrc' \
+                'terminal tools (nvim, rg, fd, fzf, zoxide, tmux, atuin)' ;;
         default)
             printf '%s|%s|%s\n' \
                 'zsh/zshrc.symlink (tmux: auto-attach)' \
@@ -159,6 +193,7 @@ machine_role_choices() {
 
 load_machine_role() {
     local role=$1 identity=$2 operation=${3:-install}
+    local terminal_packages=(curl openssh zsh neovim ripgrep fd fzf zoxide tmux atuin starship)
     role_configs=()
     role_packages=()
     role_recipes=()
@@ -167,56 +202,28 @@ load_machine_role() {
     role_brew_exclude=()
     role_required=(zsh starship)
     case "$role" in
-        default)
+        default|personal-arch)
             role_shell=zsh/zshrc.symlink
             role_tmux=auto-attach
             role_configs=(atuin ghostty mise nvim themes tmux)
             if [[ $identity == personal ]]; then role_configs+=(opencode); fi
             if has_hyprland; then role_configs+=(hypr satty waybar wayle wlogout); fi
             role_home_actions=(git agents)
-            _load_tools_list_packages
-            role_recipes=(build_tools git_tools go nvm sesh atuin-import tmux-plugins zsh-login)
-            if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile docker)
-            elif command -v pacman >/dev/null; then role_recipes+=(docker); fi
-            if command -v pacman >/dev/null; then role_recipes+=(yay); fi
-            if has_hyprland; then
-                role_recipes+=(pipewire satty)
-                if linux_distribution_is arch && command -v Hyprland >/dev/null && command -v yay >/dev/null; then
-                    role_recipes+=(session_management wayle)
-                fi
-            fi
-            ;;
-        personal-arch)
-            role_shell=zsh/zshrc.symlink
-            role_tmux=auto-attach
-            role_configs=(atuin ghostty mise nvim themes tmux)
-            if [[ $identity == personal ]]; then role_configs+=(opencode); fi
-            if has_hyprland; then role_configs+=(hypr satty waybar wayle wlogout); fi
-            role_home_actions=(git agents)
-            _load_tools_list_packages
-            role_recipes=(build_tools git_tools go nvm sesh atuin-import tmux-plugins zsh-login)
-            if [[ $OSTYPE == darwin* ]]; then role_recipes+=(brewfile docker)
-            elif command -v pacman >/dev/null; then role_recipes+=(docker); fi
-            if command -v pacman >/dev/null; then role_recipes+=(yay); fi
-            if has_hyprland; then
-                role_recipes+=(pipewire satty)
-                if linux_distribution_is arch && command -v Hyprland >/dev/null && command -v yay >/dev/null; then
-                    role_recipes+=(session_management wayle)
-                fi
-            fi
+            load_package_catalog "$operation"
+            role_packages=("${extra_packages[@]}")
+            role_recipes=("${available_recipes[@]}")
             ;;
         mac-work)
             role_shell=zsh/profiles/mac-work.zsh
             role_tmux=manual
             role_configs=(atuin ghostty mise nvim themes)
             role_home_actions=(git agents)
-            _load_tools_list_packages
-            local _filtered_pkgs=() _pkg
-            for _pkg in "${role_packages[@]}"; do
+            load_package_catalog "$operation"
+            local _pkg
+            for _pkg in "${extra_packages[@]}"; do
                 [[ "$_pkg" == "tmux" ]] && continue
-                _filtered_pkgs+=("$_pkg")
+                role_packages+=("$_pkg")
             done
-            role_packages=("${_filtered_pkgs[@]}")
             # shellcheck disable=SC2034
             role_brew_exclude=(tmux)
             role_recipes=(build_tools git_tools go nvm sesh atuin-import zsh-login)
@@ -227,19 +234,18 @@ load_machine_role() {
             role_tmux=manual
             role_configs=(atuin nvim themes tmux)
             role_home_actions=(git)
-            role_packages=(curl openssh zsh neovim ripgrep fd fzf zoxide tmux atuin starship)
+            role_packages=("${terminal_packages[@]}")
             role_recipes=(git_tools sesh atuin-import tmux-plugins zsh-login)
             ;;
-        cyber-study-lab)
+        cyber-study-lab|kali-study)
+            if [[ $role == kali-study ]] && ! linux_distribution_is kali; then
+                echo 'The kali-study role requires Kali Linux.' >&2
+                return 1
+            fi
             role_shell=zsh/profiles/kali-study.zsh
             role_tmux=manual
-            role_packages=(zsh starship)
-            ;;
-        kali-study)
-            linux_distribution_is kali || { echo 'The kali-study role requires Kali Linux.' >&2; return 1; }
-            role_shell=zsh/profiles/kali-study.zsh
-            role_tmux=manual
-            role_packages=(zsh starship)
+            role_configs=(atuin nvim themes tmux)
+            role_packages=("${terminal_packages[@]}")
             ;;
         *) printf 'Unknown machine role: %s\n' "$role" >&2; return 1 ;;
     esac

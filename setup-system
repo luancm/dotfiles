@@ -34,6 +34,8 @@ done
 
 # shellcheck source=lib/package_installer.sh
 source "$DOTFILES/lib/package_installer.sh"
+# shellcheck source=lib/system_selection.sh
+source "$DOTFILES/lib/system_selection.sh"
 # shellcheck source=lib/download.sh
 source "$DOTFILES/lib/download.sh"
 
@@ -75,13 +77,12 @@ describe_arch_upgrade() {
 }
 
 render_system_preview() {
-    local current_mode="$1"
-    load_machine_role "$role" "$identity" "$current_mode"
+    prepare_system_choices
     if [[ "${UI_STYLE:-plain}" == "plain" ]]; then
-        printf 'System %s preview\n' "$current_mode"
+        printf 'System %s preview\n' "$mode"
         preview_machine_role "$role" "$identity"
     else
-        ui_phase "System $current_mode preview" peach "$role · $identity"
+        ui_phase "System $mode preview" peach "$role · $identity"
         ui_kv 'Machine role' "$role" lavender
         ui_kv 'Integration identity' "$identity"
         ui_kv 'Shell config' "$role_shell"
@@ -94,8 +95,9 @@ render_system_preview() {
             has_role_tool "$tool" || log_warn "Shell setup needs $tool. Install it with ./setup-system."
         done
     fi
+    show_other_choices
     describe_starship_update "${role_packages[@]}"
-    if $arch_packages && [[ $current_mode == update ]]; then describe_arch_upgrade; fi
+    if $arch_packages && [[ $mode == update ]]; then describe_arch_upgrade; fi
 }
 
 _os_pill='Linux'
@@ -106,7 +108,7 @@ if (( preview )); then
     modes=("${mode:-install}")
     if [[ -z $mode ]]; then modes+=(update); fi
     for mode in "${modes[@]}"; do
-        render_system_preview "$mode"
+        render_system_preview
     done
     exit 0
 fi
@@ -128,7 +130,7 @@ if [[ -n $mode ]]; then
     mode_fixed=1
     step=2
 fi
-prev_selection=''
+selection_mode=''
 actions=()
 
 while (( step <= 3 )); do
@@ -151,100 +153,32 @@ while (( step <= 3 )); do
             step=2
             ;;
         2)
-            load_machine_role "$role" "$identity" "$mode"
-            available_actions=("${role_packages[@]}" "${role_recipes[@]}")
-            ui_trail 2 '1. Mode' '2. Packages & recipes' '3. Confirm'
-            if ui_can_use_raw_keys; then
-                ms_items=()
-                allow_back_step2=1
-                (( mode_fixed )) && allow_back_step2=0
-                for pkg_item in "${role_packages[@]}"; do
-                    st=0
-                    for prev_a in "${actions[@]}"; do
-                        if [[ "$prev_a" == "$pkg_item" ]]; then st=1; break; fi
-                    done
-                    ms_items+=("${pkg_item}|${st}|${pkg_item}|package")
-                done
-                for rec_item in "${role_recipes[@]}"; do
-                    st=0
-                    for prev_a in "${actions[@]}"; do
-                        if [[ "$prev_a" == "$rec_item" ]]; then st=1; break; fi
-                    done
-                    ms_items+=("${rec_item}|${st}|${rec_item}|recipe")
-                done
-                rc=0
-                picked=$(ui_multiselect_menu "$allow_back_step2" 0 "Select packages & recipes ($mode)" 'Selected' "${ms_items[@]}") || rc=$?
-                case "$rc" in
-                    130) exit 130 ;;
-                    2) step=1; continue ;;
-                    0)
-                        read -ra actions <<< "$picked"
-                        prev_selection="$picked"
-                        step=3 ;;
-                esac
-            else
-                ui_phase "Select packages & recipes ($mode)" peach
-                if [[ "${UI_STYLE:-plain}" == "plain" ]]; then
-                    printf 'Available: %s\n' "${available_actions[*]}" | fold -s -w 76
-                    if (( !mode_fixed )); then
-                        printf 'Type names separated by spaces, or "all" ("b" to go back). Press Enter to cancel.\n'
-                    else
-                        printf 'Type names separated by spaces, or "all". Press Enter to cancel.\n'
-                    fi
-                else
-                    if (( ${#role_packages[@]} > 0 )); then
-                        ui_kv 'Packages' "${role_packages[*]}"
-                    fi
-                    if (( ${#role_recipes[@]} > 0 )); then
-                        ui_kv 'Recipes' "${role_recipes[*]}"
-                    fi
-                    if [[ -n "$prev_selection" ]]; then
-                        ui_dim "Previous selection: $prev_selection"
-                    fi
-                    if (( !mode_fixed )); then
-                        ui_prompt_box 'Select actions to run' 'Type names separated by spaces, "all", or "b" to go back. Press Enter to cancel.'
-                    else
-                        ui_prompt_box 'Select actions to run' 'Type names separated by spaces, or "all". Press Enter to cancel.'
-                    fi
-                fi
-
-                while true; do
-                    IFS= read -r selection || exit 130
-                    [[ -n $selection ]] || exit 0
-                    if (( !mode_fixed )) && [[ "${selection,,}" == "b" || "${selection,,}" == "back" ]]; then
-                        step=1
-                        break
-                    fi
-                    if [[ "${selection,,}" == "all" ]]; then
-                        actions=("${available_actions[@]}")
-                        prev_selection='all'
-                        step=3
-                        break
-                    fi
-                    read -ra requested <<< "$selection"
-                    invalid=()
-                    for item in "${requested[@]}"; do
-                        valid=false
-                        for action in "${available_actions[@]}"; do
-                            [[ $item != "$action" ]] || valid=true
-                        done
-                        $valid || invalid+=("$item")
-                    done
-                    if (( ${#invalid[@]} > 0 )); then
-                        log_warn "Unavailable action: ${invalid[*]} — choose from the available list, \"all\", or press Enter to cancel." >&2
-                        if [[ "${UI_STYLE:-plain}" != "plain" ]]; then
-                            ui_prompt_box 'Select actions to run' 'Type valid names separated by spaces, or "all". Press Enter to cancel.'
-                        fi
-                        continue
-                    fi
-                    actions=("${requested[@]}")
-                    prev_selection="$selection"
-                    step=3
-                    break
-                done
+            prepare_system_choices
+            if [[ $selection_mode != "$mode" ]]; then
+                actions=()
+                if [[ $mode == install ]]; then actions=("${role_packages[@]}"); fi
+                selection_mode=$mode
             fi
+            ui_trail 2 '1. Mode' '2. Packages & recipes' '3. Confirm'
+            rc=0
+            if ui_can_use_raw_keys; then
+                pick_system_choices "$(( 1 - mode_fixed ))" || rc=$?
+            else
+                read_system_choices "$(( 1 - mode_fixed ))" || rc=$?
+            fi
+            case "$rc" in
+                0) step=3 ;;
+                2) step=1 ;;
+                *) exit "$rc" ;;
+            esac
             ;;
         3)
+            # Install every selected package before recipes that may use it.
+            ordered=()
+            for item in "${available_actions[@]}"; do
+                if choice_in "$item" "${actions[@]}"; then ordered+=("$item"); fi
+            done
+            actions=("${ordered[@]}")
             ui_trail 3 '1. Mode' '2. Packages & recipes' '3. Confirm'
             ui_phase "Confirm $mode" yellow
             if [[ "${UI_STYLE:-plain}" == "plain" ]]; then
@@ -332,14 +266,13 @@ _prepare_brewfile() {
 }
 
 ui_phase "Running system $mode" green "${#actions[@]} selected"
+missing_packages=()
 
 # Read by system recipes that distinguish Darwin and Linux.
 # shellcheck disable=SC2034
 if [[ $OSTYPE == darwin* ]]; then is_mac_os=true; else is_mac_os=false; fi
 for action in "${actions[@]}"; do
-    recipe=false
-    for item in "${role_recipes[@]}"; do [[ $item != "$action" ]] || recipe=true; done
-    if $recipe; then
+    if choice_in "$action" "${available_recipes[@]}"; then
         # Recipe names come from the role definition.
         # shellcheck disable=SC1090
         case "$action" in
@@ -367,7 +300,13 @@ for action in "${actions[@]}"; do
     elif [[ $action == starship && $mode == install ]]; then
         (source "$DOTFILES/lib/dependencies/starship.sh")
     elif [[ $mode == install ]]; then
-        install_package "$action"
+        rc=0
+        install_package "$action" || rc=$?
+        case "$rc" in
+            0) ;;
+            2) missing_packages+=("$action") ;;
+            *) exit "$rc" ;;
+        esac
     elif [[ $action == starship ]] && $release_starship; then
         install_starship_release "$(release_arch)"
     elif [[ $action == starship && $PKG_MANAGER == apt ]] && ! is_package_installed starship; then
@@ -382,4 +321,8 @@ for action in "${actions[@]}"; do
     fi
 done
 
+if (( ${#missing_packages[@]} )); then
+    log_warn "Finished the remaining selections. Packages unavailable in $PKG_MANAGER: ${missing_packages[*]}"
+    exit 1
+fi
 ui_footer 'System done' "Completed system $mode (${#actions[@]} actions)."

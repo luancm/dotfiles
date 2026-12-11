@@ -426,10 +426,12 @@ case_profiles_first_class_and_compat() {
   [[ "${role_configs[*]}" == "atuin nvim themes tmux" ]] || fail "headless-ssh configs wrong: ${role_configs[*]}"
   [[ " ${role_configs[*]} " != *" ghostty "* ]] || fail "headless-ssh must not include desktop configs"
   [[ " ${role_recipes[*]} " == *" sesh "* ]] || fail "headless-ssh must include sesh recipe for tmux prefix+T"
+  local expected_terminal_packages="${role_packages[*]}"
 
   load_machine_role cyber-study-lab unknown install
   [[ "$role_shell" == "zsh/profiles/kali-study.zsh" && "$role_tmux" == "manual" ]] || fail "cyber-study-lab wrong"
-  [[ "${role_packages[*]}" == "zsh starship" ]] || fail "cyber-study-lab packages wrong: ${role_packages[*]}"
+  [[ "${role_packages[*]}" == "$expected_terminal_packages" ]] || fail "study role differs from headless CLI defaults"
+  [[ "${role_configs[*]}" == 'atuin nvim themes tmux' ]] || fail "study role missing terminal configs"
 
   # kali-study enforces Kali Linux and matches cyber-study-lab on Kali.
   linux_distribution_is() { return 1; }
@@ -439,9 +441,62 @@ case_profiles_first_class_and_compat() {
   linux_distribution_is() { [[ "$1" == "kali" ]]; }
   load_machine_role kali-study work install || fail "kali-study failed when linux_distribution_is=kali"
   [[ "$role_shell" == "zsh/profiles/kali-study.zsh" && "$role_tmux" == "manual" ]] || fail "kali-study wrong on Kali"
+  [[ "${role_packages[*]}" == "$expected_terminal_packages" && " ${role_packages[*]} " == *' neovim '* ]] ||
+    fail "Kali terminal defaults missing"
 
   load_machine_role default personal install
   [[ "$role_shell" == "zsh/zshrc.symlink" && "$role_tmux" == "auto-attach" ]] || fail "default profile broken"
+}
+
+case_fd_find_command() {
+  source "$DOTFILES/lib/package_installer.sh"
+  local bin="$TEST_ROOT/bin" dest="$HOME/.local/bin/fd"
+  mkdir -p "$bin"
+  ln -s "$(type -P mkdir)" "$bin/mkdir"
+  ln -s "$(type -P ln)" "$bin/ln"
+  printf '#!/bin/sh\necho fd-fixture\n' > "$bin/fdfind"
+  chmod +x "$bin/fdfind"
+  PKG_MANAGER=apt
+  PKG_INSTALL=true
+  is_package_available() { return 0; }
+  _ensure_apt_updated() { return 0; }
+  PATH="$bin" install_package fd || fail 'fd install failed'
+  [[ -L $dest && $("$dest") == fd-fixture ]] || fail 'fd is not available to subprocesses'
+  PATH="$bin" ensure_fd_command || fail 'fd repair should be idempotent'
+  rm "$dest"
+  ln -s "$HOME/custom-fd" "$dest"
+  PATH="$bin" ensure_fd_command || fail 'fd check failed with existing link'
+  [[ $(readlink "$dest") == "$HOME/custom-fd" ]] || fail 'overwrote a dangling user link'
+  rm "$dest"
+  echo mine > "$dest"
+  PATH="$bin" ensure_fd_command || fail 'fd check failed with existing file'
+  [[ ! -L $dest && $(< "$dest") == mine ]] || fail 'overwrote a user file'
+}
+
+case_package_catalog() {
+  source "$DOTFILES/lib/machine_role.sh"
+  OSTYPE=darwin
+  load_machine_role mac-work work install
+  load_package_catalog install
+  [[ "${extra_packages[*]}" == 'tmux' ]] || fail "mac-work should offer tmux as an extra"
+  [[ " ${unavailable_packages[*]} " == *' wl-clipboard '* && " ${unavailable_packages[*]} " == *' wayle '* ]] ||
+    fail "Linux-only actions should be disabled on macOS"
+  (( ${#unavailable_packages[@]} == ${#unavailable_reasons[@]} )) || fail "every disabled action needs a reason"
+  [[ " ${available_recipes[*]} " == *' tmux-plugins '* ]] || fail "mac-work should offer tmux-plugins as an extra"
+  load_package_catalog update
+  [[ "${available_recipes[*]}" == 'brewfile' ]] || fail "only brewfile can run as an update recipe"
+
+  OSTYPE=linux-gnu
+  linux_distribution_is() { [[ $1 == kali ]]; }
+  has_hyprland() { return 1; }
+  load_machine_role kali-study personal install
+  load_package_catalog install
+  [[ " ${extra_packages[*]} " == *' tealdeer '* && " ${extra_packages[*]} " != *' neovim '* ]] ||
+    fail "Kali extras should add compatible packages without duplicating defaults"
+  [[ " ${available_recipes[*]} " == *' git_tools '* && " ${unavailable_packages[*]} " == *' brewfile '* ]] ||
+    fail "Kali install recipe availability is incorrect"
+  load_package_catalog update
+  [[ ${#available_recipes[@]} == 0 ]] || fail "Linux update must not run install recipes"
 }
 
 case_ui_and_wizard_suite() {

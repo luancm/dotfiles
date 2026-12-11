@@ -19,7 +19,7 @@ printf '%s\n' "$*" >> "$CALLS"
 STUB
 cat > "$fixture/bin/apt-cache" <<'STUB'
 #!/usr/bin/env bash
-[[ $1 == show && $2 == zsh ]]
+[[ $1 == show && ( $2 == zsh || $2 == luarocks ) ]]
 STUB
 chmod +x "$fixture/bin/sudo" "$fixture/bin/apt-cache"
 export PATH="$fixture/bin:$PATH"
@@ -28,12 +28,27 @@ grep -Eq '(^| )starship( |$)' "$fixture/out"
 grep -Fxq 'System actions: none' "$fixture/out"
 XDG_CURRENT_DESKTOP=Hyprland "$root/setup-system" install --role default --preview > "$fixture/out"
 grep -Eq '(^| )atuin-import( |$)' "$fixture/out"
-if sed -n '/^System actions:/,$p' "$fixture/out" | grep -Eq '(^| )(session_management|wayle)( |$)'; then exit 1; fi
+for recipe in session_management wayle; do
+  grep -Eq "^Unavailable: $recipe \\(.+\\)" "$fixture/out"
+  if sed -n '/^System actions:/,$p' "$fixture/out" | grep -v '^Unavailable:' | grep -Eq "(^| )$recipe( |$)"; then exit 1; fi
+done
 system_menu() { script -qec "DOTFILES_UI=plain bash '$root/setup-system'" /dev/null > "$fixture/out"; }
 printf 'Install\nzsh\nn\n' | system_menu
 [[ ! -e $CALLS ]]
 printf 'Install\nzsh\ny\n' | system_menu
 grep -Fqx 'DEBIAN_FRONTEND=noninteractive apt install -y zsh' "$CALLS"
+: > "$CALLS"
+# Install one package outside the Kali defaults. Reject an incompatible recipe,
+# and make sure no other profile packages reach apt after the replacement.
+printf 'Install\nmore\nbrewfile\nluarocks\ny\n' | system_menu
+grep -Fq 'Unavailable action: brewfile' "$fixture/out"
+[[ $(grep 'apt install' "$CALLS") == 'DEBIAN_FRONTEND=noninteractive apt install -y luarocks' ]]
+: > "$CALLS"
+if printf 'Install\natuin zsh\ny\n' | system_menu; then
+  echo 'FAIL: setup reported success for an unavailable package'; exit 1
+fi
+grep -Fq 'Packages unavailable in apt: atuin' "$fixture/out"
+[[ $(grep 'apt install' "$CALLS") == 'DEBIAN_FRONTEND=noninteractive apt install -y zsh' ]]
 : > "$CALLS"
 printf 'Update\nzsh\ny\n' | system_menu
 grep -Fqx 'apt-get install --only-upgrade --yes -- zsh' "$CALLS"

@@ -25,10 +25,18 @@ what will change in your home before you confirm. It saves your choices in
 DOTFILES_UI=plain ./install              # use plain text menus
 ```
 
-Run `./setup-system install` to choose software for your profile. The workstation
-profiles use a shared [package list](lib/tools.list) and offer a
-[Brewfile](homebrew/Brewfile) on macOS. If Zsh or Starship was missing,
-rerun `./install` afterwards to activate the shell config.
+Run `./setup-system install` to choose software. Your profile's packages appear
+first and are checked. Press Space to change a selection. Move down to **other
+packages & recipes** to expand the list, then press Enter to review and choose
+**Apply**. Platform-specific items show what they require. In the plain menu,
+type `more` to browse or enter changes such as `+wget -tmux`. The catalog uses
+the shared [package list](lib/tools.list). On macOS, the optional
+[Brewfile](homebrew/Brewfile) recipe applies the bundle.
+
+On Kali, `./setup-system install --role kali-study` starts with Neovim, tmux,
+ripgrep, fd, fzf, zoxide, Atuin, Zsh, Starship, curl and the OpenSSH client.
+Then run `./install --role kali-study` to apply the terminal configs and load
+the shell additions from Kali's existing `.zshrc`.
 
 ## Updating
 

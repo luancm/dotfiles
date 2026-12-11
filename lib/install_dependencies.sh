@@ -44,12 +44,7 @@ install_listed_tools() {
     fi
   done 3< "$DOTFILES/lib/tools.list"
 
-  # Debian and Ubuntu name the fd command fdfind; Neovim plugins call fd.
-  if ! command -v fd > /dev/null && command -v fdfind > /dev/null; then
-    mkdir -p "$HOME/.local/bin"
-    ln -sf "$(command -v fdfind)" "$HOME/.local/bin/fd"
-    log_info "Linked ~/.local/bin/fd to $(command -v fdfind)"
-  fi
+  ensure_fd_command
 }
 
 install_listed_tools

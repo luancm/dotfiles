@@ -95,6 +95,21 @@ _ensure_apt_updated() {
     : > "$_DOTFILES_APT_UPDATED_FLAG"
 }
 
+# Debian-family packages ship fdfind. Give plugins and shell subprocesses the
+# usual executable name without replacing a user's command or dangling link.
+ensure_fd_command() {
+    local dest=$HOME/.local/bin/fd executable
+    [[ $PKG_MANAGER == apt ]] || return 0
+    if type -P fd >/dev/null || [[ -e $dest || -L $dest ]]; then return 0; fi
+    executable=$(type -P fdfind) || return 0
+    mkdir -p -- "$HOME/.local/bin" || return 1
+    if ln -sT -- "$executable" "$dest"; then
+        log_info "Linked ~/.local/bin/fd to $executable"
+    elif [[ ! -e $dest && ! -L $dest ]]; then
+        return 1
+    fi
+}
+
 install_package() {
     local package=$1
     local distro_package
@@ -108,15 +123,14 @@ install_package() {
     if ! is_package_available "$package"; then
         log_warn "Package '$package' is not available in $PKG_MANAGER repositories."
         log_info "You may need to install it manually."
-        return 1
+        # The system wizard can still install the remaining selections.
+        return 2
     fi
 
     log_info "Installing $distro_package using $PKG_MANAGER..."
     _ensure_apt_updated
 
     # shellcheck disable=SC2086
-    if $PKG_INSTALL $distro_package; then
-        return 0
-    fi
-    return 1
+    $PKG_INSTALL "$distro_package" || return 1
+    if [[ $package == fd ]]; then ensure_fd_command; fi
 }

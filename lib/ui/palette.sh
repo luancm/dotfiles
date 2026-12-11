@@ -52,8 +52,8 @@ ui_load_palette() {
         [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
         key="${line%%=*}"
         val="${line#*=}"
+        # shellcheck disable=SC2034 # UI_FLAVOR is exposed for callers/tests inspecting palette flavor
         case "$key" in
-            # shellcheck disable=SC2034 # exposed for callers/tests inspecting palette flavor
             flavor) UI_FLAVOR="$val" ;;
             base|mantle|crust|surface0|surface1|overlay0|overlay1|overlay2|subtext0|text|mauve|lavender|blue|sapphire|teal|green|yellow|peach|red)
                 printf -v "UI_HEX_${key}" '%s' "$val" ;;

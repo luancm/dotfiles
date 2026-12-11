@@ -25,6 +25,14 @@ from ui import create_ui, select_style
 from ui.palette import MOCHA_FALLBACK, Palette, load_palette_env, supports_truecolor
 
 
+def _has_home_sandbox() -> bool:
+    if sys.platform == 'darwin':
+        return os.access('/usr/bin/sandbox-exec', os.X_OK)
+    if sys.platform.startswith('linux'):
+        return os.access('/usr/bin/bwrap', os.X_OK) or os.access('/tools/bwrap', os.X_OK)
+    return False
+
+
 class FakeStream(io.StringIO):
     def __init__(self, tty: bool) -> None:
         super().__init__()
@@ -441,6 +449,7 @@ class InstallWizardPtyTests(unittest.TestCase):
             self.assertEqual(plan.identity, 'unknown')
             self.assertEqual(list(home.iterdir()), [])
 
+    @unittest.skipUnless(_has_home_sandbox(), 'requires sandbox-exec (macOS) or bwrap (Linux)')
     def test_install_home_inside_home_worker_sandbox_pty(self):
         """Verify stty + read -rn1 work inside macOS sandbox-exec / Linux bwrap over a real PTY."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -766,7 +775,16 @@ class PillsConfirmApplyPtyTests(unittest.TestCase):
     def test_full_install_wizard_preview_edit_apply_over_pty(self):
         """Drive Steps 1->2->3->4 Preview -> Edit choices -> Apply over a real PTY."""
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
+            root_tmp = Path(tmp).resolve()
+            home = root_tmp / 'home'
+            home.mkdir()
+            stub_bin = root_tmp / 'bin'
+            stub_bin.mkdir()
+            # Ensure starship is discoverable on PATH so shell activation is
+            # deterministic even on runners (e.g. CI lint) without starship.
+            starship_stub = stub_bin / 'starship'
+            starship_stub.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            starship_stub.chmod(0o755)
             fake_root = home / '.dotfiles'
             (fake_root / '.config/nvim').mkdir(parents=True)
             (fake_root / '.config/nvim/init.lua').write_text('-- nvim\n', encoding='utf-8')
@@ -774,7 +792,7 @@ class PillsConfirmApplyPtyTests(unittest.TestCase):
             (fake_root / 'install').write_text('#!/bin/bash\n', encoding='utf-8')
 
             runner = f"""
-import os, sys
+import os, signal, subprocess, sys
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, {str(ROOT / 'lib')!r})
@@ -784,12 +802,24 @@ from home_worker import worker
 home = Path({str(home)!r})
 fake_root = Path({str(fake_root)!r})
 real_script = str(Path({str(ROOT)!r}) / 'lib/install-home.sh')
+use_sandbox = {_has_home_sandbox()!r}
 
 def run_real_install_home(cmd, env, cwd, stage=None, *, step, online=False, interactive=False):
     if cmd[:1] == ['bash'] and cmd[1].endswith('lib/install-home.sh'):
         cmd = ['bash', real_script, *cmd[2:]]
         cwd = Path({str(ROOT)!r})
-    return worker(cmd, env, cwd, stage, step=step, online=online, interactive=interactive)
+    if use_sandbox:
+        return worker(cmd, env, cwd, stage, step=step, online=online, interactive=interactive)
+    try:
+        return subprocess.run(
+            cmd, env=env, cwd=cwd, check=True,
+            stdin=None if interactive else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        if error.returncode in (-signal.SIGINT, 128 + signal.SIGINT):
+            raise KeyboardInterrupt from None
+        raise ValueError(f'{{step}} failed (exit status {{error.returncode}}).') from None
 
 fake_pw = type('Pw', (), {{'pw_dir': str(home)}})()
 with patch.object(home_setup, 'ROOT', fake_root), \\
@@ -805,7 +835,7 @@ with patch.object(home_setup, 'ROOT', fake_root), \\
 """
             env = {
                 'HOME': str(home),
-                'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
+                'PATH': f'{stub_bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                 'TERM': 'xterm-256color',
                 'COLORTERM': 'truecolor',
                 'LANG': 'en_US.UTF-8',
@@ -871,7 +901,7 @@ with patch.object(home_setup, 'ROOT', fake_root), \\
                 (fake_root / 'install').write_text('#!/bin/bash\n', encoding='utf-8')
 
                 runner = f"""
-import os, sys
+import os, signal, subprocess, sys
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, {str(ROOT / 'lib')!r})
@@ -881,12 +911,24 @@ from home_worker import worker
 home = Path({str(home)!r})
 fake_root = Path({str(fake_root)!r})
 real_script = str(Path({str(ROOT)!r}) / 'lib/install-home.sh')
+use_sandbox = {_has_home_sandbox()!r}
 
 def run_real_install_home(cmd, env, cwd, stage=None, *, step, online=False, interactive=False):
     if cmd[:1] == ['bash'] and cmd[1].endswith('lib/install-home.sh'):
         cmd = ['bash', real_script, *cmd[2:]]
         cwd = Path({str(ROOT)!r})
-    return worker(cmd, env, cwd, stage, step=step, online=online, interactive=interactive)
+    if use_sandbox:
+        return worker(cmd, env, cwd, stage, step=step, online=online, interactive=interactive)
+    try:
+        return subprocess.run(
+            cmd, env=env, cwd=cwd, check=True,
+            stdin=None if interactive else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        if error.returncode in (-signal.SIGINT, 128 + signal.SIGINT):
+            raise KeyboardInterrupt from None
+        raise ValueError(f'{{step}} failed (exit status {{error.returncode}}).') from None
 
 fake_pw = type('Pw', (), {{'pw_dir': str(home)}})()
 with patch.object(home_setup, 'ROOT', fake_root), \\
@@ -964,6 +1006,7 @@ class HomeSetupPreviewEditLoopTests(unittest.TestCase):
                  patch.object(home_setup.sys.stdin, 'isatty', return_value=True), \
                  patch.dict(os.environ, {
                      'HOME': str(home),
+                     'XDG_CONFIG_HOME': str(home / '.config'),
                      'DOTFILES_UI': 'plain',
                      'DOTFILES_YES': '0',
                      'DOTFILES_NONINTERACTIVE': '0',

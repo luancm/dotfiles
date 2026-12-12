@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 from home_files import Changes, HomeFiles, NEW_DIRECTORY
-from home_worker import worker
+from home_worker import ensure_linux_sandbox, worker
 from ui import create_ui
 from ui.home_review import review_home
 
@@ -641,6 +641,8 @@ def main():
             accent='mauve',
             pills=_banner_pills(conf_state, worker_args, preview),
         )
+        ensure_linux_sandbox(interactive)
+
         def scratch():
             return Path(stack.enter_context(tempfile.TemporaryDirectory(dir=home)))
         changes = Changes(files)

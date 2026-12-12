@@ -6,8 +6,9 @@ My Zsh, tmux and Neovim setup for Linux and macOS, plus Hyprland on Arch.
 
 Use a standalone clone inside your home directory and run the installer as your
 regular user. You'll need Bash 4+ on your PATH and Python 3.9+ at
-`/usr/bin/python3`. On Linux, install bubblewrap and libseccomp too. On macOS,
-`brew install bash` provides a recent Bash.
+`/usr/bin/python3`. On Linux, bubblewrap and libseccomp isolate the setup scripts.
+On Debian-based systems and Arch, `./install` offers to install either if missing.
+On macOS, `brew install bash` provides a recent Bash.
 
 ```sh
 git clone https://github.com/luancm/dotfiles ~/.dotfiles

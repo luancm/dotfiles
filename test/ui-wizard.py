@@ -922,6 +922,7 @@ fake_pw = type('Pw', (), {{'pw_dir': str(home)}})()
 with patch.object(home_setup, 'ROOT', fake_root), \\
      patch.object(home_setup.pwd, 'getpwuid', return_value=fake_pw), \\
      patch.object(home_setup, 'check_output_descriptors'), \\
+     patch.object(home_setup, 'ensure_linux_sandbox'), \\
      patch.object(home_setup, 'worker', side_effect=run_real_install_home), \\
      patch.object(home_setup.sys, 'argv', ['home_setup.py', 'install']):
     try:
@@ -1043,6 +1044,7 @@ fake_pw = type('Pw', (), {{'pw_dir': str(home)}})()
 with patch.object(home_setup, 'ROOT', fake_root), \\
      patch.object(home_setup.pwd, 'getpwuid', return_value=fake_pw), \\
      patch.object(home_setup, 'check_output_descriptors'), \\
+     patch.object(home_setup, 'ensure_linux_sandbox'), \\
      patch.object(home_setup, 'worker', side_effect=run_real_install_home), \\
      patch.object(home_setup.sys, 'argv', ['home_setup.py', 'install']):
     try:
@@ -1110,6 +1112,7 @@ class HomeSetupPreviewEditLoopTests(unittest.TestCase):
             with patch.object(home_setup, 'ROOT', fake_root), \
                  patch.object(home_setup.pwd, 'getpwuid', return_value=fake_pw), \
                  patch.object(home_setup, 'check_output_descriptors'), \
+                 patch.object(home_setup, 'ensure_linux_sandbox'), \
                  patch.object(home_setup, 'worker', side_effect=fake_worker), \
                  patch.object(home_setup.sys, 'argv', ['home_setup.py', 'install']), \
                  patch.object(home_setup.sys.stdin, 'isatty', return_value=True), \

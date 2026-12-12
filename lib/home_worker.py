@@ -5,6 +5,61 @@ import platform
 import signal
 from pathlib import Path
 import subprocess
+import sys
+
+
+def bubblewrap_binary():
+    if os.access('/usr/bin/bwrap', os.X_OK):
+        return '/usr/bin/bwrap'
+    # Disposable smoke namespaces mount the packaged binary read-only.
+    fixture = Path('/tools/bwrap')
+    if fixture.is_file() and os.statvfs(fixture).f_flag & os.ST_RDONLY and os.access(fixture, os.X_OK):
+        return str(fixture)
+    return None
+
+
+def missing_sandbox_deps():
+    missing = [] if bubblewrap_binary() else ['bubblewrap']
+    try:
+        ctypes.CDLL('libseccomp.so.2')
+    except OSError:
+        missing.append('libseccomp')
+    return missing
+
+
+def sandbox_install_command(missing):
+    if Path('/etc/debian_version').is_file() and os.access('/usr/bin/apt-get', os.X_OK):
+        packages = ['libseccomp2' if pkg == 'libseccomp' else pkg for pkg in missing]
+        return ['/usr/bin/apt-get', 'install', *packages]
+    if Path('/etc/arch-release').is_file() and os.access('/usr/bin/pacman', os.X_OK):
+        return ['/usr/bin/pacman', '-S', '--needed', *missing]
+    return []
+
+
+def ensure_linux_sandbox(interactive):
+    if platform.system() != 'Linux':
+        return
+    missing = missing_sandbox_deps()
+    if not missing:
+        return
+    reason = f'Home setup needs {" and ".join(missing)} to isolate its helper processes.'
+    command = sandbox_install_command(missing)
+    if not command:
+        raise ValueError(f'{reason} Install the missing packages with your system package manager.')
+    display = ' '.join([Path(command[0]).name, *command[1:]])
+    if not os.access('/usr/bin/sudo', os.X_OK):
+        raise ValueError(f'{reason} Ask an administrator to run `{display}`.')
+    if not interactive or not sys.stdout.isatty():
+        raise ValueError(f'{reason} Run `sudo {display}`, then retry.')
+
+    print(reason, flush=True)
+    answer = input(f'Run `sudo {display}` now, before configuring your home? [y/N] ')
+    if answer.strip().lower() not in ('y', 'yes'):
+        raise ValueError('Skipped prerequisite installation.')
+    subprocess.run(['/usr/bin/sudo', *command], cwd='/', check=True)
+    remaining = missing_sandbox_deps()
+    if remaining:
+        raise ValueError(f'Still missing after installation: {", ".join(remaining)}.')
 
 
 def socket_filter(online):
@@ -50,13 +105,8 @@ def socket_filter(online):
 def worker(command, env, cwd, stage=None, *, step, online=False, interactive=False):
     fd = None
     if platform.system() == 'Linux':
-        bwrap = '/usr/bin/bwrap'
-        if not os.access(bwrap, os.X_OK):
-            # Disposable smoke namespaces mount the packaged binary read-only.
-            fixture = Path('/tools/bwrap')
-            if fixture.is_file() and os.statvfs(fixture).f_flag & os.ST_RDONLY:
-                bwrap = str(fixture)
-        if not os.access(bwrap, os.X_OK):
+        bwrap = bubblewrap_binary()
+        if not bwrap:
             raise ValueError('Home setup requires bubblewrap (bwrap)')
         fd = socket_filter(online)
         prefix = [bwrap, '--die-with-parent', '--unshare-all']

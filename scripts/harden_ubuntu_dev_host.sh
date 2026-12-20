@@ -140,6 +140,44 @@ log "Installing ufw, fail2ban, unattended-upgrades"
 DEBIAN_FRONTEND=noninteractive apt-get -y -qq install \
   ufw fail2ban unattended-upgrades
 
+# ---- SSH server preflight ---------------------------------------------------
+SSHD=$(command -v sshd) || die "Install openssh-server (OpenSSH 9.0 or newer, preferably 10+)."
+SSHD_CONFIG=/etc/ssh/sshd_config
+
+require_hybrid_kex() {
+  local field algorithms
+  while read -r field algorithms; do
+    [ "$field" = kexalgorithms ] || continue
+    case ",$algorithms," in
+      *,sntrup761x25519-sha512,*|*,sntrup761x25519-sha512@openssh.com,*) return 0 ;;
+      *,mlkem768x25519-sha256,*|*,mlkem768nistp256-sha256,*) return 0 ;;
+    esac
+  done <<< "$1"
+  die "sshd offers no recognized hybrid key exchange. Check KexAlgorithms overrides or upgrade openssh-server."
+}
+
+check_sshd_readiness() {
+  local banner package major effective
+  if banner=$(LC_ALL=C "$SSHD" -V 2>&1); then
+    [[ "$banner" =~ ^OpenSSH_([0-9]+)\.[0-9]+(p[0-9]+)?([[:space:],]|$) ]] \
+      || die "Cannot parse the OpenSSH server version. Check $SSHD -V."
+    major=${BASH_REMATCH[1]}
+  else
+    # OpenSSH 9.0 and 9.1 predate sshd -V. Only trust the owning package.
+    [[ "$banner" =~ ^"unknown option -- V"([[:space:]]|$) && $(dpkg-query -S "$SSHD") == "openssh-server: $SSHD" ]] \
+      || die "Cannot determine the OpenSSH server version. Check $SSHD -V."
+    package=$(dpkg-query -W -f='${db:Status-Status} ${Version}' openssh-server) \
+      || die "Cannot query openssh-server. Check the installed package."
+    [[ "$package" =~ ^installed\ ([0-9]+:)?([0-9]+)\.[0-9]+(p[0-9]+)?([-+~]|$) ]] \
+      || die "Cannot parse the installed openssh-server version: $package"
+    major=${BASH_REMATCH[2]}
+  fi
+  (( 10#$major >= 9 )) || die "Upgrade openssh-server to OpenSSH 9.0 or newer (prefer 10+)."
+  effective=$("$SSHD" -T -f "$SSHD_CONFIG") || die "sshd -T failed. Check $SSHD_CONFIG and host keys."
+  require_hybrid_kex "$effective"
+}
+check_sshd_readiness
+
 # ---- non-root user ----------------------------------------------------------
 if id "$NEW_USER" >/dev/null 2>&1; then
   ok "User $NEW_USER already exists."
@@ -221,7 +259,6 @@ ufw --force enable >/dev/null
 ok "UFW enabled."
 
 # ---- sshd hardening ---------------------------------------------------------
-SSHD_CONFIG=/etc/ssh/sshd_config
 SSHD_DROPIN=/etc/ssh/sshd_config.d/00-hardening.conf
 
 # Match blocks can key on any address, user or group, which no fixed set of

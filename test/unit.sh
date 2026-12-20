@@ -215,17 +215,18 @@ case_add_keys_rejects_invalid_key() {
   [[ ! -s "$file" ]] || fail "wrote an invalid key"
 }
 
-# --- harden_ubuntu_dev_host.sh: sshd Match blocks ----------------------------
+# --- harden_ubuntu_dev_host.sh: sshd checks ----------------------------------
 
 load_sshd_checks() {
   die() { printf '%s\n' "$*" >&2; exit 1; }
   eval "$(sed -n -e '/^match_auth_overrides() {/,/^}/p' -e '/^verify_sshd_effective() {/,/^}/p' \
+    -e '/^check_sshd_readiness() {/,/^}/p' -e '/^require_hybrid_kex() {/,/^}/p' \
     "$DOTFILES/scripts/harden_ubuntu_dev_host.sh")"
   declare -F verify_sshd_effective > /dev/null || fail "sshd checks not found in the hardening script"
   # shellcheck disable=SC2034 # read by the eval'd functions
   NEW_USER="$(id -un)" SUBNETS=(192.168.1.0/24) TAILSCALE=no ROOT_LOGIN_VALUE=prohibit-password
   # shellcheck disable=SC2034
-  SSHD_DROPIN=00-hardening.conf SSHD_CONFIG="$TEST_ROOT/sshd_config"
+  SSHD=sshd SSHD_DROPIN=00-hardening.conf SSHD_CONFIG="$TEST_ROOT/sshd_config"
   ssh-keygen -q -t ed25519 -N '' -f "$TEST_ROOT/host_key"
 }
 
@@ -238,6 +239,97 @@ write_sshd_config() {
 need_sshd() {
   PATH="$PATH:/usr/sbin" command -v sshd > /dev/null || { echo "  (skipped: no sshd)"; exit 0; }
   PATH="$PATH:/usr/sbin"
+}
+
+# Exercise the daemon probes even when the host has no sshd.
+load_sshd_fixture() {
+  load_sshd_checks
+  # shellcheck disable=SC2034 # read by the eval'd functions
+  SSHD=mock_sshd
+  version="OpenSSH_9.6p1 Ubuntu-3, OpenSSL 3.0"
+  version_status=0 probe_status=0
+  offer="kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256"
+  mock_sshd() {
+    case "$1" in
+      -V) echo "$version" >&2; return "$version_status" ;;
+      -T) echo "$offer"; return "$probe_status" ;;
+      *) return 1 ;;
+    esac
+  }
+}
+
+expect_sshd_refusal() {
+  local reason="$1" error
+  shift
+  if error=$("$@" 2>&1); then
+    fail "expected refusal: $error"
+  fi
+  [[ "$error" == *"$reason"* ]] || fail "wrong error: $error"
+}
+
+case_sshd_preflight_rejects_old_server() {
+  load_sshd_fixture
+  version="OpenSSH_8.9p1 Ubuntu-3"
+  expect_sshd_refusal "OpenSSH 9.0" check_sshd_readiness
+}
+
+case_sshd_preflight_checks_package_for_legacy_daemon() {
+  load_sshd_fixture
+  local owner=openssh-server fixture_package="installed 1:9.0p1-1ubuntu1"
+  dpkg-query() {
+    case "$1" in
+      -S) echo "$owner: $2" ;;
+      -W) echo "$fixture_package" ;;
+    esac
+  }
+  version="OpenSSH_10.invalid"
+  expect_sshd_refusal "Cannot parse" check_sshd_readiness
+  version_status=1 version="unknown failure"
+  expect_sshd_refusal "Cannot determine" check_sshd_readiness
+  version="unknown option -- Version"
+  expect_sshd_refusal "Cannot determine" check_sshd_readiness
+  version=$'unknown option -- V\r\nOpenSSH_9.0p1\nusage: sshd'
+  check_sshd_readiness
+  owner=other expect_sshd_refusal "Cannot determine" check_sshd_readiness
+  fixture_package="installed 8.9p1-1" expect_sshd_refusal "OpenSSH 9.0" check_sshd_readiness
+  fixture_package="config-files 1:9.1p1-2" expect_sshd_refusal "Cannot parse" check_sshd_readiness
+}
+
+case_sshd_preflight_rejects_classical_only() {
+  load_sshd_fixture
+  version=OpenSSH_10.0p1
+  offer="kexalgorithms curve25519-sha256"
+  expect_sshd_refusal KexAlgorithms check_sshd_readiness
+}
+
+case_sshd_preflight_requires_successful_probe_and_exact_kex() {
+  load_sshd_fixture
+  probe_status=1 expect_sshd_refusal "sshd -T failed" check_sshd_readiness
+  offer="other mlkem768x25519-sha256"
+  expect_sshd_refusal KexAlgorithms check_sshd_readiness
+  offer="kexalgorithms xsntrup761x25519-sha512,mlkem768x25519-sha256-extra"
+  expect_sshd_refusal KexAlgorithms check_sshd_readiness
+}
+
+case_sshd_preflight_accepts_mixed_hybrid_offers() {
+  load_sshd_fixture
+  local hybrid
+  for hybrid in sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
+    offer="kexalgorithms curve25519-sha256,$hybrid" check_sshd_readiness
+  done
+  version="OpenSSH_10.0p1"
+  for hybrid in mlkem768x25519-sha256 mlkem768nistp256-sha256; do
+    offer="kexalgorithms $hybrid,curve25519-sha256" check_sshd_readiness
+  done
+}
+
+case_sshd_preflight_real_daemon() {
+  need_sshd
+  load_sshd_checks
+  write_sshd_config 'KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256'
+  check_sshd_readiness
+  write_sshd_config 'KexAlgorithms curve25519-sha256'
+  expect_sshd_refusal KexAlgorithms check_sshd_readiness
 }
 
 case_sshd_match_overrides_flags_weakened_auth() {

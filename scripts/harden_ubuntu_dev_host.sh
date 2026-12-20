@@ -141,8 +141,11 @@ DEBIAN_FRONTEND=noninteractive apt-get -y -qq install \
   ufw fail2ban unattended-upgrades
 
 # ---- SSH server preflight ---------------------------------------------------
-SSHD=$(command -v sshd) || die "Install openssh-server (OpenSSH 9.0 or newer, preferably 10+)."
+# Match the Debian/Ubuntu ssh.service executable, including for dpkg ownership.
+SSHD=/usr/sbin/sshd
+SSHD_DEFAULTS=/etc/default/ssh
 SSHD_CONFIG=/etc/ssh/sshd_config
+[ -x "$SSHD" ] || die "Install openssh-server (OpenSSH 9.0 or newer, preferably 10+)."
 
 require_hybrid_kex() {
   local field algorithms
@@ -157,7 +160,19 @@ require_hybrid_kex() {
 }
 
 check_sshd_readiness() {
-  local banner package major effective
+  local banner package major effective options
+  # ssh.service passes SSHD_OPTS on startup. Don't source this file or let
+  # command-line overrides silently change the config or KEX we probe.
+  if [ -e "$SSHD_DEFAULTS" ]; then
+    while IFS= read -r options || [ -n "$options" ]; do
+      [[ "$options" =~ ^[[:space:]]*SSHD_OPTS[[:space:]]*= ]] || continue
+      # Only inspect simple single-line values, without escapes.
+      if [[ "$options" == *\\* || "$options" =~ =[[:space:]]*\"[^\"]*$ || "$options" =~ =[[:space:]]*\'[^\']*$ ||
+            "$options" =~ -[46Ddeiq]*f || "${options,,}" == *kexalgorithms* || "${options,,}" == *include* ]]; then
+        die "Cannot verify SSHD_OPTS in $SSHD_DEFAULTS. Use $SSHD_CONFIG for SSH settings instead."
+      fi
+    done < "$SSHD_DEFAULTS" || die "Cannot read $SSHD_DEFAULTS."
+  fi
   if banner=$(LC_ALL=C "$SSHD" -V 2>&1); then
     [[ "$banner" =~ ^OpenSSH_([0-9]+)\.[0-9]+(p[0-9]+)?([[:space:],]|$) ]] \
       || die "Cannot parse the OpenSSH server version. Check $SSHD -V."

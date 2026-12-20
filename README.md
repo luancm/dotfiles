@@ -57,7 +57,9 @@ OpenSSH Server 9.0 or newer (prefer 10+) and at least one hybrid key exchange
 using SNTRUP or ML-KEM. It leaves `KexAlgorithms` unset. After package setup,
 even with `--skip-upgrade`, it checks the server before changing users or UFW.
 It checks the offer again before reloading SSH. A late failure leaves earlier
-changes on disk.
+changes on disk. The checks assume the stock `ssh.service` and reject
+alternate config files or KEX overrides in `/etc/default/ssh` (`SSHD_OPTS`).
+Check any custom service unit separately.
 
 On the server, run `sudo sshd -T | grep '^kexalgorithms '`. If the list lacks
 a hybrid, check local `KexAlgorithms` overrides or upgrade `openssh-server`.
@@ -65,7 +67,8 @@ A mixed list still allows classical connections. From the client, run
 `ssh -v user@host` and look for `kex: algorithm:` to see what that connection
 negotiated.
 
-Home setup creates an Ed25519 key pair if missing and keeps existing pairs.
+The optional SSH key step in home setup creates an Ed25519 pair if missing
+and keeps existing pairs.
 The Git defaults enable [SSH signing](https://git-scm.com/docs/git-config#Documentation/git-config.txt-gpgformat)
 globally only with a global signing key or key command. As
 [OpenSSH explains](https://www.openssh.org/pq.html), a future break of

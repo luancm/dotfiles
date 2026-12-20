@@ -226,7 +226,9 @@ load_sshd_checks() {
   # shellcheck disable=SC2034 # read by the eval'd functions
   NEW_USER="$(id -un)" SUBNETS=(192.168.1.0/24) TAILSCALE=no ROOT_LOGIN_VALUE=prohibit-password
   # shellcheck disable=SC2034
-  SSHD=sshd SSHD_DROPIN=00-hardening.conf SSHD_CONFIG="$TEST_ROOT/sshd_config"
+  SSHD=/usr/sbin/sshd SSHD_DROPIN=00-hardening.conf SSHD_CONFIG="$TEST_ROOT/sshd_config"
+  # shellcheck disable=SC2034
+  SSHD_DEFAULTS="$TEST_ROOT/ssh"
   ssh-keygen -q -t ed25519 -N '' -f "$TEST_ROOT/host_key"
 }
 
@@ -237,8 +239,12 @@ write_sshd_config() {
 }
 
 need_sshd() {
-  PATH="$PATH:/usr/sbin" command -v sshd > /dev/null || { echo "  (skipped: no sshd)"; exit 0; }
-  PATH="$PATH:/usr/sbin"
+  [[ -x /usr/sbin/sshd ]] || { echo "  (skipped: no sshd)"; exit 0; }
+  # Older daemons print their version in the usage message for unsupported -V.
+  if [[ $(LC_ALL=C /usr/sbin/sshd -V 2>&1) =~ OpenSSH_[0-8]\. ]]; then
+    echo "  (skipped: real daemon checks require OpenSSH 9+)"
+    exit 0
+  fi
 }
 
 # Exercise the daemon probes even when the host has no sshd.
@@ -300,6 +306,20 @@ case_sshd_preflight_rejects_classical_only() {
   version=OpenSSH_10.0p1
   offer="kexalgorithms curve25519-sha256"
   expect_sshd_refusal KexAlgorithms check_sshd_readiness
+}
+
+case_sshd_preflight_checks_service_options() {
+  load_sshd_fixture
+  printf '%s\n' '# SSHD_OPTS="-f /example"' 'SSHD_OPTS="-4"' > "$SSHD_DEFAULTS"
+  check_sshd_readiness
+  printf '%s\n' 'SSHD_OPTS="-oKexAlgorithms=curve25519-sha256"' > "$SSHD_DEFAULTS"
+  expect_sshd_refusal SSHD_OPTS check_sshd_readiness
+  printf '%s\n' 'SSHD_OPTS="-4f /etc/ssh/other"' > "$SSHD_DEFAULTS"
+  expect_sshd_refusal SSHD_OPTS check_sshd_readiness
+  printf '%s\n' 'SSHD_OPTS="-oInclude=/etc/ssh/other"' > "$SSHD_DEFAULTS"
+  expect_sshd_refusal SSHD_OPTS check_sshd_readiness
+  printf '%s\n' 'SSHD_OPTS="-4' '-oKexAlgorithms=curve25519-sha256"' > "$SSHD_DEFAULTS"
+  expect_sshd_refusal SSHD_OPTS check_sshd_readiness
 }
 
 case_sshd_preflight_requires_successful_probe_and_exact_kex() {

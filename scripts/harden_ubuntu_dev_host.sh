@@ -140,6 +140,59 @@ log "Installing ufw, fail2ban, unattended-upgrades"
 DEBIAN_FRONTEND=noninteractive apt-get -y -qq install \
   ufw fail2ban unattended-upgrades
 
+# ---- SSH server preflight ---------------------------------------------------
+# Match the Debian/Ubuntu ssh.service executable, including for dpkg ownership.
+SSHD=/usr/sbin/sshd
+SSHD_DEFAULTS=/etc/default/ssh
+SSHD_CONFIG=/etc/ssh/sshd_config
+[ -x "$SSHD" ] || die "Install openssh-server (OpenSSH 9.0 or newer, preferably 10+)."
+
+require_hybrid_kex() {
+  local field algorithms
+  while read -r field algorithms; do
+    [ "$field" = kexalgorithms ] || continue
+    case ",$algorithms," in
+      *,sntrup761x25519-sha512,*|*,sntrup761x25519-sha512@openssh.com,*) return 0 ;;
+      *,mlkem768x25519-sha256,*|*,mlkem768nistp256-sha256,*) return 0 ;;
+    esac
+  done <<< "$1"
+  die "sshd offers no recognized hybrid key exchange. Check KexAlgorithms overrides or upgrade openssh-server."
+}
+
+check_sshd_readiness() {
+  local banner package major effective options
+  # ssh.service passes SSHD_OPTS on startup. Don't source this file or let
+  # command-line overrides silently change the config or KEX we probe.
+  if [ -e "$SSHD_DEFAULTS" ]; then
+    while IFS= read -r options || [ -n "$options" ]; do
+      [[ "$options" =~ ^[[:space:]]*SSHD_OPTS[[:space:]]*= ]] || continue
+      # Only inspect simple single-line values, without escapes.
+      if [[ "$options" == *\\* || "$options" =~ =[[:space:]]*\"[^\"]*$ || "$options" =~ =[[:space:]]*\'[^\']*$ ||
+            "$options" =~ -[46Ddeiq]*f || "${options,,}" == *kexalgorithms* || "${options,,}" == *include* ]]; then
+        die "Cannot verify SSHD_OPTS in $SSHD_DEFAULTS. Use $SSHD_CONFIG for SSH settings instead."
+      fi
+    done < "$SSHD_DEFAULTS" || die "Cannot read $SSHD_DEFAULTS."
+  fi
+  if banner=$(LC_ALL=C "$SSHD" -V 2>&1); then
+    [[ "$banner" =~ ^OpenSSH_([0-9]+)\.[0-9]+(p[0-9]+)?([[:space:],]|$) ]] \
+      || die "Cannot parse the OpenSSH server version. Check $SSHD -V."
+    major=${BASH_REMATCH[1]}
+  else
+    # OpenSSH 9.0 and 9.1 predate sshd -V. Only trust the owning package.
+    [[ "$banner" =~ ^"unknown option -- V"([[:space:]]|$) && $(dpkg-query -S "$SSHD") == "openssh-server: $SSHD" ]] \
+      || die "Cannot determine the OpenSSH server version. Check $SSHD -V."
+    package=$(dpkg-query -W -f='${db:Status-Status} ${Version}' openssh-server) \
+      || die "Cannot query openssh-server. Check the installed package."
+    [[ "$package" =~ ^installed\ ([0-9]+:)?([0-9]+)\.[0-9]+(p[0-9]+)?([-+~]|$) ]] \
+      || die "Cannot parse the installed openssh-server version: $package"
+    major=${BASH_REMATCH[2]}
+  fi
+  (( 10#$major >= 9 )) || die "Upgrade openssh-server to OpenSSH 9.0 or newer (prefer 10+)."
+  effective=$("$SSHD" -T -f "$SSHD_CONFIG") || die "sshd -T failed. Check $SSHD_CONFIG and host keys."
+  require_hybrid_kex "$effective"
+}
+check_sshd_readiness
+
 # ---- non-root user ----------------------------------------------------------
 if id "$NEW_USER" >/dev/null 2>&1; then
   ok "User $NEW_USER already exists."
@@ -221,7 +274,6 @@ ufw --force enable >/dev/null
 ok "UFW enabled."
 
 # ---- sshd hardening ---------------------------------------------------------
-SSHD_CONFIG=/etc/ssh/sshd_config
 SSHD_DROPIN=/etc/ssh/sshd_config.d/00-hardening.conf
 
 # Match blocks can key on any address, user or group, which no fixed set of
@@ -249,8 +301,9 @@ verify_sshd_effective() {
   [ "$ROOT_LOGIN_VALUE" = prohibit-password ] && root_pattern="(prohibit|without)-password"
   for user in "$NEW_USER" root; do
     for addr in "${addrs[@]}"; do
-      effective=$(sshd -T -f "$SSHD_CONFIG" -C "user=$user,host=$addr,addr=$addr" 2>/dev/null) \
+      effective=$("$SSHD" -T -f "$SSHD_CONFIG" -C "user=$user,host=$addr,addr=$addr" 2>/dev/null) \
         || die "sshd -T failed for user=$user addr=$addr"
+      require_hybrid_kex "$effective"
       grep -qx 'passwordauthentication no' <<< "$effective" \
         || die "sshd allows passwords for $user from $addr; another setting overrides $SSHD_DROPIN"
       grep -qx 'kbdinteractiveauthentication no' <<< "$effective" \
@@ -298,7 +351,8 @@ if [ "$DISABLE_ROOT" -eq 1 ]; then
   fi
 fi
 
-sshd -t && ok "sshd config valid"
+"$SSHD" -t -f "$SSHD_CONFIG" || die "sshd config validation failed."
+ok "sshd config valid"
 OVERRIDES=$(match_auth_overrides "$SSHD_CONFIG" /etc/ssh/sshd_config.d/*.conf)
 [ -z "$OVERRIDES" ] \
   || die "Match blocks weaken SSH authentication; remove or set them to 'no':"$'\n'"$OVERRIDES"

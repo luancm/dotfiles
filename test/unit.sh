@@ -349,6 +349,13 @@ case_sshd_match_overrides_ignores_global_and_no() {
   [[ -z "$(match_auth_overrides "$SSHD_CONFIG")" ]] || fail "flagged a safe Match block"
 }
 
+case_sshd_effective_rejects_lost_hybrid_offer() {
+  load_sshd_fixture
+  check_sshd_readiness
+  offer=$'passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin without-password\nkexalgorithms curve25519-sha256'
+  expect_sshd_refusal KexAlgorithms verify_sshd_effective
+}
+
 case_sshd_effective_passes_hardened_config() {
   need_sshd
   load_sshd_checks

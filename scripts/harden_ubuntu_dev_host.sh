@@ -286,8 +286,9 @@ verify_sshd_effective() {
   [ "$ROOT_LOGIN_VALUE" = prohibit-password ] && root_pattern="(prohibit|without)-password"
   for user in "$NEW_USER" root; do
     for addr in "${addrs[@]}"; do
-      effective=$(sshd -T -f "$SSHD_CONFIG" -C "user=$user,host=$addr,addr=$addr" 2>/dev/null) \
+      effective=$("$SSHD" -T -f "$SSHD_CONFIG" -C "user=$user,host=$addr,addr=$addr" 2>/dev/null) \
         || die "sshd -T failed for user=$user addr=$addr"
+      require_hybrid_kex "$effective"
       grep -qx 'passwordauthentication no' <<< "$effective" \
         || die "sshd allows passwords for $user from $addr; another setting overrides $SSHD_DROPIN"
       grep -qx 'kbdinteractiveauthentication no' <<< "$effective" \
@@ -335,7 +336,8 @@ if [ "$DISABLE_ROOT" -eq 1 ]; then
   fi
 fi
 
-sshd -t && ok "sshd config valid"
+"$SSHD" -t -f "$SSHD_CONFIG" || die "sshd config validation failed."
+ok "sshd config valid"
 OVERRIDES=$(match_auth_overrides "$SSHD_CONFIG" /etc/ssh/sshd_config.d/*.conf)
 [ -z "$OVERRIDES" ] \
   || die "Match blocks weaken SSH authentication; remove or set them to 'no':"$'\n'"$OVERRIDES"

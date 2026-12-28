@@ -309,3 +309,8 @@ if (( ! $+commands[mise] )) && [[ -s "$SDKMAN_DIR/bin/sdkman-init.sh" ]] && (( !
   unset _sdk_current
   sdk() { unset -f sdk; source "$SDKMAN_DIR/bin/sdkman-init.sh"; sdk "$@"; }
 fi
+
+# Restore the server's Rex CLI after shell startup adjusts PATH.
+if [[ -n ${REX_BIN_DIR:-} ]]; then
+  path=("$REX_BIN_DIR" "${path[@]}")
+fi

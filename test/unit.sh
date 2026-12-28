@@ -407,6 +407,7 @@ case_profiles_first_class_and_compat() {
   [[ " ${role_configs[*]} " != *" opencode "* ]] || fail "mac-work must exclude opencode"
   [[ " ${role_configs[*]} " != *" tmux "* ]] || fail "mac-work must exclude tmux config"
   [[ " ${role_configs[*]} " == *" ghostty "* ]] || fail "mac-work must keep ghostty config"
+  [[ " ${role_configs[*]} " == *" rex "* ]] || fail "mac-work must include rex config"
   [[ " ${role_recipes[*]} " != *" tmux-plugins "* ]] || fail "mac-work must exclude tmux-plugins recipe"
   [[ " ${role_packages[*]} " != *" tmux "* ]] || fail "mac-work must exclude tmux package"
   [[ " ${role_brew_exclude[*]} " == *" tmux "* ]] || fail "mac-work must exclude tmux from Brewfile"

@@ -76,7 +76,7 @@ machine_role_summary() {
         mac-work)
             printf '%s|%s|%s\n' \
                 'Work macOS laptop (Rex, no tmux)' \
-                'zsh + manual tmux (Rex), atuin/ghostty/mise/nvim/themes, git & agents' \
+                'zsh + manual tmux (Rex), atuin/ghostty/mise/nvim/rex/themes, git & agents' \
                 'macOS Brewfile, Docker, git_tools & core CLI (no tmux)' ;;
         headless-ssh)
             printf '%s|%s|%s\n' \
@@ -130,7 +130,7 @@ machine_role_detail() {
         mac-work)
             printf '%s|%s|%s\n' \
                 'zsh/profiles/mac-work.zsh (manual tmux / Rex)' \
-                'atuin, ghostty, mise, nvim, themes · git, agents' \
+                'atuin, ghostty, mise, nvim, rex, themes · git, agents' \
                 'Brewfile, Docker, git_tools & core CLI (no tmux)' ;;
         personal-arch)
             printf '%s|%s|%s\n' \
@@ -202,7 +202,7 @@ load_machine_role() {
         default|personal-arch)
             role_shell=zsh/zshrc.symlink
             role_tmux=auto-attach
-            role_configs=(atuin ghostty mise nvim themes tmux)
+            role_configs=(atuin ghostty mise nvim rex themes tmux)
             if [[ $identity == personal ]]; then role_configs+=(opencode); fi
             if has_hyprland; then role_configs+=(hypr satty waybar wayle wlogout); fi
             role_home_actions=(git agents)
@@ -213,7 +213,7 @@ load_machine_role() {
         mac-work)
             role_shell=zsh/profiles/mac-work.zsh
             role_tmux=manual
-            role_configs=(atuin ghostty mise nvim themes)
+            role_configs=(atuin ghostty mise nvim rex themes)
             role_home_actions=(git agents)
             load_package_catalog "$operation"
             local _pkg

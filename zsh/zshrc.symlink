@@ -257,7 +257,7 @@ eval "$(starship init zsh)"
 _zshrc_log log_success 'Good to go!'
 unset -f _zshrc_log
 
-# tmux auto-attach: on an interactive shell, land in tmux. The guards below
+# Start tmux only on explicit opt-in (AUTO_TMUX=1). The guards below
 # prevent the usual footguns:
 #   $TMUX set        -> already inside tmux (avoids infinite nesting)
 #   non-interactive  -> scripts and `zsh -c '…'` stay plain shells
@@ -270,7 +270,7 @@ unset -f _zshrc_log
 #   `main` busy            -> start a fresh independent session (no mirroring)
 # Non-exec on purpose: detaching (prefix d) drops you back here at a normal
 # zsh prompt instead of closing the terminal.
-if command -v tmux > /dev/null \
+if [[ ${AUTO_TMUX:-0} == 1 ]] && command -v tmux > /dev/null \
 	&& [[ -o interactive ]] \
 	&& [[ -t 0 && -t 1 ]] \
 	&& [ -z "$TMUX" ] \

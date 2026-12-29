@@ -71,7 +71,7 @@ machine_role_summary() {
         personal-arch)
             printf '%s|%s|%s\n' \
                 'Personal Arch / Hyprland workstation' \
-                'zsh + auto-tmux, full CLI/desktop configs, git & agents' \
+                'zsh + manual tmux, full CLI/desktop configs, git & agents' \
                 'CLI and desktop packages with optional Arch and Hyprland recipes' ;;
         mac-work)
             printf '%s|%s|%s\n' \
@@ -96,7 +96,7 @@ machine_role_summary() {
         default)
             printf '%s|%s|%s\n' \
                 'Classic OS-adaptive profile (backward compatible)' \
-                'zsh + auto-tmux, OS-detected configs, git & agents' \
+                'zsh + manual tmux, OS-detected configs, git & agents' \
                 'Full OS-detected packages & system recipes' ;;
         *)
             printf '%s|%s|%s\n' 'Custom profile' 'custom' 'custom' ;;
@@ -134,7 +134,7 @@ machine_role_detail() {
                 'Brewfile, Docker, git_tools & core CLI (no tmux)' ;;
         personal-arch)
             printf '%s|%s|%s\n' \
-                'zsh/zshrc.symlink (tmux: auto-attach)' \
+                'zsh/zshrc.symlink (tmux: manual)' \
                 'CLI/desktop configs (opencode on personal) · git, agents' \
                 'CLI and desktop packages with optional Arch and Hyprland recipes' ;;
         headless-ssh)
@@ -154,7 +154,7 @@ machine_role_detail() {
                 'terminal tools (nvim, rg, fd, fzf, zoxide, tmux, atuin)' ;;
         default)
             printf '%s|%s|%s\n' \
-                'zsh/zshrc.symlink (tmux: auto-attach)' \
+                'zsh/zshrc.symlink (tmux: manual)' \
                 'OS-detected CLI/desktop configs · git, agents' \
                 'full OS-detected packages & system recipes' ;;
         *)
@@ -201,7 +201,7 @@ load_machine_role() {
     case "$role" in
         default|personal-arch)
             role_shell=zsh/zshrc.symlink
-            role_tmux=auto-attach
+            role_tmux=manual
             role_configs=(atuin ghostty mise nvim rex themes tmux)
             if [[ $identity == personal ]]; then role_configs+=(opencode); fi
             if has_hyprland; then role_configs+=(hypr satty waybar wayle wlogout); fi

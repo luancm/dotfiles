@@ -64,7 +64,7 @@
     <tr><td><span class="star">★</span> <kbd>tml</kbd></td><td>list sessions (<code>tmux ls</code>)</td></tr>
     <tr><td><span class="star">★</span> <kbd>tmk work</kbd></td><td>kill session <code>work</code></td></tr>
   </table>
-  <p class="muted" style="margin:.5rem 0 0">Open a terminal &amp; zsh auto-lands you in tmux: first one gets <code>main</code>, reopen a closed one reattaches <code>main</code>, extra terminals get their own independent session (no mirroring). Bare shell: <code>NO_AUTO_TMUX=1 zsh</code>.</p>
+  <p class="muted" style="margin:.5rem 0 0">Zsh starts outside tmux. Run <code>tmm</code> to create or join <code>main</code>, or <code>tmux</code> for a new session.</p>
 </section>
 
 <section>
@@ -148,7 +148,7 @@
 <section>
   <h2>A typical first workflow</h2>
   <table>
-    <tr><td class="muted">1.</td><td><code>tmm</code> — land in the <code>main</code> session (zsh auto-attaches here too)</td></tr>
+    <tr><td class="muted">1.</td><td><code>tmm</code> — land in the <code>main</code> session</td></tr>
     <tr><td class="muted">2.</td><td><kbd>prefix</kbd> <kbd>|</kbd> to split, <kbd>C-l</kbd>/<kbd>C-h</kbd> to hop panes</td></tr>
     <tr><td class="muted">3.</td><td><kbd>prefix</kbd> <kbd>c</kbd> for a 2nd window, <kbd>prefix</kbd> <kbd>1</kbd>/<kbd>2</kbd> to switch</td></tr>
     <tr><td class="muted">4.</td><td><kbd>prefix</kbd> <kbd>d</kbd> to detach → later <code>tma</code> or <kbd>prefix</kbd> <kbd>T</kbd></td></tr>

@@ -399,7 +399,7 @@ case_profiles_first_class_and_compat() {
   source "$DOTFILES/lib/machine_role.sh"
 
   load_machine_role personal-arch personal install
-  [[ "$role_shell" == "zsh/zshrc.symlink" && "$role_tmux" == "auto-attach" ]] || fail "personal-arch shell/tmux wrong"
+  [[ "$role_shell" == "zsh/zshrc.symlink" && "$role_tmux" == "manual" ]] || fail "personal-arch shell/tmux wrong"
   [[ " ${role_configs[*]} " == *" opencode "* ]] || fail "personal-arch personal missing opencode"
 
   load_machine_role mac-work personal install
@@ -446,7 +446,7 @@ case_profiles_first_class_and_compat() {
     fail "Kali terminal defaults missing"
 
   load_machine_role default personal install
-  [[ "$role_shell" == "zsh/zshrc.symlink" && "$role_tmux" == "auto-attach" ]] || fail "default profile broken"
+  [[ "$role_shell" == "zsh/zshrc.symlink" && "$role_tmux" == "manual" ]] || fail "default profile broken"
 }
 
 case_fd_find_command() {
